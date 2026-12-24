@@ -25,6 +25,10 @@
 npx anbocode-cli serve --open
 ```
 
+<p>
+  <img src="https://raw.githubusercontent.com/anbocodeHQ/anbocode-cli/main/assets/workbench-preview.png?v=1" alt="anbocode-cli 本地 4 标签 QA 工作台预览" width="860" />
+</p>
+
 </div>
 
 > **合规与用途说明：** 仅限合法授权的产品开发、QA 回归测试、E2E 注册/登录流程验证、2FA 调试及短信送达率检测使用。API Key（`otpk_...`）在所有报错与日志中均会自动脱敏。
@@ -32,6 +36,10 @@ npx anbocode-cli serve --open
 ---
 
 ## 与主流工具能力对比
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/anbocodeHQ/anbocode-cli/main/assets/vs-mainstream-zh.png?v=1" alt="anbocode-cli 对比主流 OTP 与 SMS 测试工具" width="860" />
+</p>
 
 | 检测与测试能力 | 普通正则 | Twilio 计算器（网页） | `oathtool` | 第三方接码脚本 | Mailosaur（$99+/月） | **`anbocode-cli` v0.2.0** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |

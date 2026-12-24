@@ -25,6 +25,10 @@
 npx anbocode-cli serve --open
 ```
 
+<p>
+  <img src="https://raw.githubusercontent.com/anbocodeHQ/anbocode-cli/main/assets/workbench-preview.png?v=1" alt="anbocode-cli local 4-tab QA workbench preview" width="860" />
+</p>
+
 </div>
 
 > **Compliance &amp; Intended Use:** Strictly for lawful, authorized development, QA, E2E sign-up/login flow testing, 2FA debugging, and SMS delivery checks. API keys (`otpk_...`) are redacted in all errors and never logged.
@@ -32,6 +36,10 @@ npx anbocode-cli serve --open
 ---
 
 ## How `anbocode-cli` Compares
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/anbocodeHQ/anbocode-cli/main/assets/vs-mainstream.png?v=1" alt="anbocode-cli vs mainstream OTP and SMS QA tools" width="860" />
+</p>
 
 | Capability | Plain Regex | Twilio Calc (Web) | `oathtool` | SMS-Activate Scripts | Mailosaur ($99+/mo) | **`anbocode-cli` v0.2.0** |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
