@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.anbocodeHQ/anbocode-cli",
+  "title": "AnBoCode OTP & SMS QA MCP Server",
+  "description": "Zero-dep OTP extraction, WebOTP, GSM-7/UCS-2 SMS audit, E.164, TOTP & AnBoCode OpenAPI v1.",
+  "version": "0.1.0",
+  "websiteUrl": "https://www.anbocode.com/",
+  "repository": {
+    "url": "https://github.com/anbocodeHQ/anbocode-cli",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "anbocode-cli",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "ANBOCODE_API_KEY",
+          "isRequired": false,
+          "isSecret": true,
+          "description": "Optional AnBoCode API key (otpk_...) to enable live QA phone/email order tools. Offline OTP/SMS/E.164/TOTP tools require no key."
+        }
+      ]
+    }
+  ]
+}

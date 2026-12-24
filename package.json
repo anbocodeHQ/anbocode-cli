@@ -1,0 +1,65 @@
+{
+  "name": "anbocode-cli",
+  "version": "0.1.0",
+  "mcpName": "io.github.anbocodeHQ/anbocode-cli",
+  "description": "Zero-dependency dual-mode CLI & MCP server: offline OTP extraction, WebOTP validation, GSM-7/UCS-2 SMS cost audit, E.164 phone parsing, RFC 6238 TOTP, and live AnBoCode OpenAPI v1 QA client.",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "bin": {
+    "anbocode-cli": "bin/anbocode.mjs",
+    "anbocode": "bin/anbocode.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "SKILL.md",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "otp",
+    "sms",
+    "webotp",
+    "gsm-7",
+    "ucs-2",
+    "e164",
+    "totp",
+    "otpauth",
+    "qa",
+    "e2e-testing",
+    "playwright",
+    "verification-code",
+    "openapi",
+    "mcp",
+    "mcp-server",
+    "cli",
+    "anbocode"
+  ],
+  "author": {
+    "name": "AnBoCode",
+    "url": "https://www.anbocode.com/"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/anbocodeHQ/anbocode-cli.git"
+  },
+  "homepage": "https://www.anbocode.com/",
+  "bugs": {
+    "url": "https://github.com/anbocodeHQ/anbocode-cli/issues"
+  }
+}
