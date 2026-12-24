@@ -1,0 +1,109 @@
+name: Publish to npm
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check whether version needs publishing
+        id: check
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("./package.json", "utf8"));
+            (async () => {
+              const url = "https://registry.npmjs.org/" + encodeURIComponent(pkg.name);
+              const res = await fetch(url);
+              if (res.status === 404) {
+                console.log(`Package ${pkg.name} not found on npm yet; run initial manual publish and bind Trusted Publisher first. Skipping.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\nnpm_exists=false\n");
+                return;
+              }
+              if (!res.ok) {
+                throw new Error(`Registry check failed with HTTP ${res.status}`);
+              }
+              const data = await res.json();
+              const versions = data.versions || {};
+              if (Object.prototype.hasOwnProperty.call(versions, pkg.version)) {
+                console.log(`${pkg.name}@${pkg.version} is already published on npm. Skipping npm publish.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\nnpm_exists=true\n");
+              } else {
+                console.log(`${pkg.name}@${pkg.version} is not on npm yet. Proceeding to test and publish.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=true\nnpm_exists=true\n");
+              }
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
+      - name: Upgrade npm for Trusted Publishing (OIDC)
+        if: steps.check.outputs.should_publish == 'true'
+        run: npm install -g npm@latest && npm --version
+      - name: Run tests
+        if: steps.check.outputs.should_publish == 'true'
+        run: npm test
+      - name: Publish to npm
+        if: steps.check.outputs.should_publish == 'true'
+        run: npm publish --access public --registry=https://registry.npmjs.org/ --loglevel verbose
+      - name: Check whether MCP Registry version needs publishing
+        id: check_mcp
+        if: steps.check.outputs.npm_exists == 'true' || steps.check.outputs.should_publish == 'true'
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const server = JSON.parse(fs.readFileSync("./server.json", "utf8"));
+            (async () => {
+              const url =
+                "https://registry.modelcontextprotocol.io/v0.1/servers/" +
+                encodeURIComponent(server.name) +
+                "/versions/" +
+                encodeURIComponent(server.version);
+              const res = await fetch(url);
+              if (res.status === 200) {
+                console.log(`${server.name}@${server.version} is already published on MCP Registry. Skipping.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=false\n");
+              } else if (res.status === 404) {
+                console.log(`${server.name}@${server.version} is not on MCP Registry yet. Proceeding to publish.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=true\n");
+              } else {
+                console.log(`MCP Registry check returned HTTP ${res.status}; attempting publish.`);
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, "should_publish=true\n");
+              }
+            })().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
+      - name: Publish to Official MCP Registry (OIDC)
+        if: steps.check_mcp.outputs.should_publish == 'true'
+        shell: bash
+        run: |
+          mkdir -p /tmp/mcp-pub
+          curl -fsSL -o /tmp/mcp-pub/mcp-publisher.tar.gz \
+            https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
+          tar -xzf /tmp/mcp-pub/mcp-publisher.tar.gz -C /tmp/mcp-pub
+          PUB_BIN=$(find /tmp/mcp-pub -type f -name "mcp-publisher" | head -n 1)
+          chmod +x "$PUB_BIN"
+          "$PUB_BIN" login github-oidc
+          "$PUB_BIN" publish
