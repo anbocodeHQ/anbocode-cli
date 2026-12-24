@@ -1,16 +1,27 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   AnBoCodeClient,
+  auditSenderId,
+  auditSmsBatch,
   auditSmsText,
+  auditTotpSecret,
+  buildOtpAuthUri,
+  evaluateSmsGate,
   extractOtp,
+  generateHotp,
   generateTotp,
   maskApiKey,
   parseOtpAuthUri,
   parsePhone,
+  renderSmsAuditHtml,
+  startWorkbenchServer,
   validateWebOtp,
   verifyTotp,
 } from "../src/index.mjs";
@@ -83,7 +94,7 @@ describe("extractOtp & validateWebOtp", () => {
   });
 });
 
-describe("auditSmsText", () => {
+describe("auditSmsText, CI gate, batch & HTML report", () => {
   it("handles GSM-7 basic and extended septets accurately", () => {
     const plain = auditSmsText("Your code is 482910.");
     assert.equal(plain.encoding, "GSM-7");
@@ -93,7 +104,6 @@ describe("auditSmsText", () => {
 
     const ext = auditSmsText("Code: [482910] €5");
     assert.equal(ext.encoding, "GSM-7");
-    // '[', ']', '€' each count as 2 septets (+3 over string length 17)
     assert.equal(ext.units, 20);
   });
 
@@ -106,10 +116,34 @@ describe("auditSmsText", () => {
     assert.equal(res.normalizedEncoding, "GSM-7");
     assert.equal(res.normalizedSegments, 1);
     assert.equal(res.segmentsSavedIfNormalized, 1);
+
+    const failGate = evaluateSmsGate(res, { requireGsm7: true, maxSegments: 1, requireWebOtp: "app.example.com" });
+    assert.equal(failGate.passed, false);
+    assert.ok(failGate.violations.length >= 3);
+  });
+
+  it("audits batches and renders standalone zero-CDN HTML report", () => {
+    const batch = auditSmsBatch(
+      [
+        { id: "clean", text: "Code: 123456.\n@app.example.com #123456", expectedDomain: "app.example.com" },
+        { id: "smart", text: "Your verification code is “482910” — please enter it within 5 minutes on your sign-in page." },
+      ],
+      { requireGsm7: true, maxSegments: 1 }
+    );
+    assert.equal(batch.total, 2);
+    assert.equal(batch.passed, 1);
+    assert.equal(batch.failed, 1);
+    assert.equal(batch.totalSegmentsSaved, 1);
+
+    const html = renderSmsAuditHtml(batch);
+    assert.ok(html.includes("<!doctype html>"));
+    assert.ok(html.includes("clean"));
+    assert.ok(html.includes("smart"));
+    assert.ok(!html.includes("https://cdn."), "HTML report must be zero-CDN");
   });
 });
 
-describe("parsePhone", () => {
+describe("parsePhone & auditSenderId", () => {
   it("parses and validates international and local E.164 phone numbers", () => {
     const us = parsePhone("+1 (415) 555-0199");
     assert.equal(us.valid, true);
@@ -131,12 +165,28 @@ describe("parsePhone", () => {
     assert.equal(bad.valid, false);
     assert.ok(bad.issues.length > 0);
   });
+
+  it("validates Alphanumeric Sender IDs and flags regional restrictions", () => {
+    const ok = auditSenderId("AnBoCode", { countries: ["US", "GB", "SG"] });
+    assert.equal(ok.valid, true);
+    assert.equal(ok.kind, "alphanumeric");
+    assert.equal(ok.matrix.find((m) => m.country === "US").status, "unsupported_fallback_numeric");
+    assert.equal(ok.matrix.find((m) => m.country === "GB").status, "supported");
+    assert.equal(ok.matrix.find((m) => m.country === "SG").status, "preRegistrationRequired");
+
+    const tooLong = auditSenderId("VeryLongBrandName");
+    assert.equal(tooLong.valid, false);
+
+    const numeric = auditSenderId("889900");
+    assert.equal(numeric.kind, "numeric");
+    assert.ok(numeric.warnings.length > 0);
+  });
 });
 
-describe("TOTP (RFC 6238)", () => {
+describe("TOTP & HOTP (RFC 6238 / RFC 4226)", () => {
   const rfcSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"; // ASCII "12345678901234567890"
 
-  it("matches official RFC 6238 SHA1 test vector", () => {
+  it("matches official RFC 6238 TOTP SHA1 test vector", () => {
     const res = generateTotp({
       secret: rfcSecret,
       digits: 8,
@@ -158,15 +208,79 @@ describe("TOTP (RFC 6238)", () => {
     assert.equal(v.delta, 0);
   });
 
-  it("parses otpauth URIs and generates matching code", () => {
-    const uri = `otpauth://totp/AnBoCode:qa%40example.com?secret=${rfcSecret}&issuer=AnBoCode&digits=8&period=30&algorithm=SHA1`;
+  it("matches official RFC 4226 HOTP Appendix D test vectors", () => {
+    assert.equal(generateHotp({ secret: rfcSecret, counter: 0, digits: 6 }).code, "755224");
+    assert.equal(generateHotp({ secret: rfcSecret, counter: 1, digits: 6 }).code, "287082");
+  });
+
+  it("builds/parses otpauth URIs and audits secret entropy", () => {
+    const uri = buildOtpAuthUri({
+      type: "totp",
+      issuer: "AnBoCode",
+      account: "qa@example.com",
+      secret: rfcSecret,
+      digits: 8,
+      period: 30,
+      algorithm: "SHA1",
+    });
     const parsed = parseOtpAuthUri(uri);
     assert.equal(parsed.issuer, "AnBoCode");
     assert.equal(parsed.account, "qa@example.com");
     assert.equal(parsed.digits, 8);
+    assert.equal(generateTotp({ secret: uri, timestamp: 59 * 1000 }).code, "94287082");
 
-    const res = generateTotp({ secret: uri, timestamp: 59 * 1000 });
-    assert.equal(res.code, "94287082");
+    const strong = auditTotpSecret(rfcSecret);
+    assert.equal(strong.grade, "strong");
+    assert.equal(strong.keyBits, 160);
+
+    const weak = auditTotpSecret("JBSWY3DPEHPK3PXP"); // 80 bits
+    assert.equal(weak.grade, "weak");
+    assert.equal(weak.keyBits, 80);
+  });
+});
+
+describe("Local QA Workbench & Webhook Catcher", () => {
+  it("serves HTML UI and captures JSON + Twilio form-encoded SMS webhooks", async () => {
+    const wb = await startWorkbenchServer({ port: 0, open: false });
+    try {
+      const uiRes = await fetch(`${wb.url}/`);
+      assert.equal(uiRes.status, 200);
+      const html = await uiRes.text();
+      assert.ok(html.includes("AnBoCode Local OTP"));
+
+      const jsonHook = await fetch(`${wb.url}/webhook/sms`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from: "AnBoCode", to: "+14155550199", text: "Your code is 771122." }),
+      });
+      assert.equal(jsonHook.status, 201);
+      const rec1 = await jsonHook.json();
+      assert.equal(rec1.extractedOtp, "771122");
+
+      const formHook = await fetch(`${wb.url}/webhook/sms`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "From=TwilioQA&To=%2B447700900123&Body=Login+code%3A+334455",
+      });
+      assert.equal(formHook.status, 201);
+      const rec2 = await formHook.json();
+      assert.equal(rec2.extractedOtp, "334455");
+
+      const inboxRes = await fetch(`${wb.url}/api/inbox`);
+      const inbox = await inboxRes.json();
+      assert.equal(inbox.total, 2);
+
+      const filtered = await (await fetch(`${wb.url}/api/inbox?to=7700900123`)).json();
+      assert.equal(filtered.total, 1);
+      assert.equal(filtered.items[0].extractedOtp, "334455");
+
+      const del = await fetch(`${wb.url}/api/inbox`, { method: "DELETE" });
+      assert.equal(del.status, 200);
+      const afterClear = await (await fetch(`${wb.url}/api/inbox`)).json();
+      assert.equal(afterClear.total, 0);
+    } finally {
+      await wb.close();
+    }
   });
 });
 
@@ -256,30 +370,52 @@ describe("AnBoCodeClient (mock OpenAPI v1 server)", () => {
   });
 });
 
-describe("CLI & MCP subprocess E2E", () => {
-  it("runs CLI offline commands cleanly with --json", async () => {
+describe("CLI & MCP subprocess E2E (v0.2.0)", () => {
+  it("supports --version, --code-only, CI gate exit code 2, --html, sender-id, and hotp", async () => {
     const ver = await runCliSubprocess(["--version"]);
     assert.equal(ver.code, 0);
-    assert.equal(ver.stdout.trim(), "0.1.0");
+    assert.equal(ver.stdout.trim(), "0.2.0");
 
-    const ext = await runCliSubprocess(["extract", "Your login code is 314159.", "--json"]);
-    assert.equal(ext.code, 0);
-    assert.equal(JSON.parse(ext.stdout).code, "314159");
+    const codeOnly = await runCliSubprocess(["extract", "Your login code is 314159.", "--code-only"]);
+    assert.equal(codeOnly.code, 0);
+    assert.equal(codeOnly.stdout.trim(), "314159");
 
-    const audit = await runCliSubprocess(["sms-audit", "Code: “482910”", "--json"]);
-    assert.equal(audit.code, 0);
-    assert.equal(JSON.parse(audit.stdout).encoding, "UCS-2");
+    const htmlOut = path.join(os.tmpdir(), `anbocode-test-${Date.now()}.html`);
+    const batchFile = path.join(os.tmpdir(), `anbocode-batch-${Date.now()}.json`);
+    try {
+      const gateFail = await runCliSubprocess([
+        "sms-audit",
+        "Your verification code is “482910” — please enter it within 5 minutes on your sign-in page.",
+        "--require-gsm7",
+        "--max-segments",
+        "1",
+        "--html",
+        htmlOut,
+        "--json",
+      ]);
+      assert.equal(gateFail.code, 2);
+      assert.equal(JSON.parse(gateFail.stdout).gate.passed, false);
+      assert.ok(readFileSync(htmlOut, "utf8").includes("<!doctype html>"));
 
-    const ph = await runCliSubprocess(["phone", "+1 (415) 555-0199", "--json"]);
-    assert.equal(ph.code, 0);
-    assert.equal(JSON.parse(ph.stdout).e164, "+14155550199");
+      writeFileSync(batchFile, JSON.stringify([{ id: "t1", text: "Code: 123456" }]), "utf8");
+      const batchOk = await runCliSubprocess(["sms-audit", "--file", batchFile, "--require-gsm7", "--max-segments", "1", "--json"]);
+      assert.equal(batchOk.code, 0);
+      assert.equal(JSON.parse(batchOk.stdout).passed, 1);
+    } finally {
+      rmSync(htmlOut, { force: true });
+      rmSync(batchFile, { force: true });
+    }
 
-    const totp = await runCliSubprocess(["totp", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--json"]);
-    assert.equal(totp.code, 0);
-    assert.equal(JSON.parse(totp.stdout).code.length, 6);
+    const sid = await runCliSubprocess(["sender-id", "AnBoCode", "--countries", "US,GB", "--json"]);
+    assert.equal(sid.code, 0);
+    assert.equal(JSON.parse(sid.stdout).valid, true);
+
+    const hotp = await runCliSubprocess(["hotp", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--counter", "0", "--json"]);
+    assert.equal(hotp.code, 0);
+    assert.equal(JSON.parse(hotp.stdout).code, "755224");
   });
 
-  it("exposes all 10 MCP tools and executes the 4 offline tools over stdio", async () => {
+  it("exposes all 12 MCP tools and executes the 6 offline tools over stdio", async () => {
     const child = spawn(process.execPath, [BIN_PATH, "mcp"], {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -289,8 +425,10 @@ describe("CLI & MCP subprocess E2E", () => {
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "extract_otp_code", arguments: { text: "Code: 882244" } } },
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "audit_sms_template", arguments: { text: "Code: 882244" } } },
-      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "parse_e164_phone", arguments: { phone: "+44 7700 900123" } } },
-      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "generate_totp_code", arguments: { secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" } } },
+      { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "audit_sms_batch", arguments: { items: [{ id: "a", text: "Code: 882244" }], requireGsm7: true } } },
+      { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "parse_e164_phone", arguments: { phone: "+44 7700 900123" } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "audit_sender_id", arguments: { senderId: "AnBoCode", countries: ["US", "GB"] } } },
+      { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "generate_totp_code", arguments: { secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", counter: 1 } } },
     ];
 
     const responses = new Map();
@@ -316,17 +454,13 @@ describe("CLI & MCP subprocess E2E", () => {
     await done;
     child.stdin.end();
 
-    assert.equal(responses.get(1).result.serverInfo.name, "io.github.anbocodeHQ/anbocode-cli");
-    const tools = responses.get(2).result.tools;
-    assert.equal(tools.length, 10);
-
-    const r3 = JSON.parse(responses.get(3).result.content[0].text);
-    assert.equal(r3.code, "882244");
-    const r4 = JSON.parse(responses.get(4).result.content[0].text);
-    assert.equal(r4.encoding, "GSM-7");
-    const r5 = JSON.parse(responses.get(5).result.content[0].text);
-    assert.equal(r5.e164, "+447700900123");
-    const r6 = JSON.parse(responses.get(6).result.content[0].text);
-    assert.equal(r6.code.length, 6);
+    assert.equal(responses.get(1).result.serverInfo.version, "0.2.0");
+    assert.equal(responses.get(2).result.tools.length, 12);
+    assert.equal(JSON.parse(responses.get(3).result.content[0].text).code, "882244");
+    assert.equal(JSON.parse(responses.get(4).result.content[0].text).encoding, "GSM-7");
+    assert.equal(JSON.parse(responses.get(5).result.content[0].text).passed, 1);
+    assert.equal(JSON.parse(responses.get(6).result.content[0].text).e164, "+447700900123");
+    assert.equal(JSON.parse(responses.get(7).result.content[0].text).valid, true);
+    assert.equal(JSON.parse(responses.get(8).result.content[0].text).code, "287082");
   });
 });

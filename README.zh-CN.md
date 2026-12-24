@@ -2,13 +2,13 @@
 
 # anbocode-cli
 
-**零依赖双模 CLI &amp; MCP Server —— 离线多语种 OTP 验证码提取、WebOTP 校验、GSM-7 / UCS-2 短信拆条成本审计、E.164 号码解析、RFC 6238 TOTP 调试，以及 AnBoCode OpenAPI v1 官方 QA 客户端。**
+**零依赖 OTP/SMS QA 工作台、本地 Webhook 捕获收件箱、CI 模板门禁、Sender ID 合规审计、RFC 4226/6238 HOTP &amp; TOTP 调试器，以及 AnBoCode OpenAPI v1 官方客户端 —— CLI + 12 工具 MCP Server。**
 
 <p>
   <img src="https://img.shields.io/badge/node-%3E%3D20-0958D9?style=flat-square&labelColor=0F172A" alt="Node.js >= 20" />
   <img src="https://img.shields.io/badge/dependencies-0-0958D9?style=flat-square&labelColor=0F172A" alt="零依赖" />
-  <img src="https://img.shields.io/badge/version-0.1.0-0958D9?style=flat-square&labelColor=0F172A" alt="v0.1.0" />
-  <img src="https://img.shields.io/badge/mcp%20tools-10-0958D9?style=flat-square&labelColor=0F172A" alt="10 个 MCP 工具" />
+  <img src="https://img.shields.io/badge/version-0.2.0-0958D9?style=flat-square&labelColor=0F172A" alt="v0.2.0" />
+  <img src="https://img.shields.io/badge/mcp%20tools-12-0958D9?style=flat-square&labelColor=0F172A" alt="12 个 MCP 工具" />
   <img src="https://img.shields.io/badge/license-MIT-0958D9?style=flat-square&labelColor=0F172A" alt="MIT 许可证" />
   <a href="https://www.anbocode.com/"><img src="https://img.shields.io/badge/website-anbocode.com-0958D9?style=flat-square&labelColor=0F172A" alt="AnBoCode" /></a>
 </p>
@@ -21,8 +21,8 @@
 </p>
 
 ```bash
-# 免 Key 离线即用
-npx anbocode-cli extract "Your verification code is 482910. Expires in 5 minutes."
+# 一键启动零依赖本地 QA 工作台 + SMS Webhook 捕获收件箱（127.0.0.1）
+npx anbocode-cli serve --open
 ```
 
 </div>
@@ -31,57 +31,53 @@ npx anbocode-cli extract "Your verification code is 482910. Expires in 5 minutes
 
 ---
 
-## 双模能力概览
+## 与主流工具能力对比
 
-| 模式 | 是否需要 Key | 包含能力 |
-| :--- | :---: | :--- |
-| **离线 QA 工具箱** | 无需 Key | 多语种 OTP 提取（EN/ZH/JA/KO/ES/FR/DE/RU/PT，自动过滤金额/日期/时间/单号误报）、WICG WebOTP 格式校验、GSM-7 / UCS-2 短信拆条与隐形字符审计、ITU-T E.164 号码校验、RFC 6238 TOTP &amp; `otpauth://` 生成与核验 |
-| **AnBoCode OpenAPI v1 在线模式** | `ANBOCODE_API_KEY` | 服务状态与余额查询、180+ 国家与地区目录/实时库存/报价、测试手机号与临时邮箱下单、自动轮询并提取验证码、超时自动释放退款 |
+| 检测与测试能力 | 普通正则 | Twilio 计算器（网页） | `oathtool` | 第三方接码脚本 | Mailosaur（$99+/月） | **`anbocode-cli` v0.2.0** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 多语种 OTP + WebOTP + 误报过滤 | 否 | 否 | 否 | 否 | 部分 | **是**（离线免 Key） |
+| GSM-7 / UCS-2 拆条审计 + 隐形字符归一化 | 否 | 是 | 否 | 否 | 否 | **是**（离线免 Key） |
+| 批量模板 CI 门禁（`--max-segments`，退出码 `2`） | 否 | 否 | 否 | 否 | 否 | **是** |
+| 离线零 CDN 扁平 HTML QA 报告（`--html`） | 否 | 否 | 否 | 否 | 付费 | **是** |
+| E.164 号码 + Alphanumeric Sender ID 合规矩阵 | 否 | 否 | 否 | 否 | 否 | **是**（15 国规则） |
+| RFC 6238 TOTP + RFC 4226 HOTP + 熵值审计 | 否 | 否 | 部分 | 否 | 否 | **是** |
+| 本地 SMS Webhook Catcher（`POST /webhook/sms`） | 否 | 否 | 否 | 否 | 付费云端 | **是**（`serve` 模式） |
+| 在线测试号码 &amp; 临时邮箱 QA 接口 | 否 | 否 | 否 | 不稳 | 是（高价） | **是**（超时自动退款） |
+| 零依赖本地 MCP Server（AI Agent 直连） | 否 | 否 | 否 | 否 | 否 | **是**（12 个工具） |
 
 ---
 
 ## 快速上手（CLI）
 
-### 1. 离线工具（免 Key）
-
 ```bash
-# 智能提取验证码（过滤金额、日期、时间、订单号干扰）
-npx anbocode-cli extract "Order #99102 total \$49.00. Your login code is G-849201." --json
+# 1. 本地 4 标签 QA 工作台 + SMS Webhook 收件箱（支持 JSON & Twilio 表单）
+npx anbocode-cli serve --port 4010 --open
 
-# 校验 WICG WebOTP 标准短信格式
-npx anbocode-cli extract $'Your code is 628419.\n@app.example.com #628419' --domain app.example.com
+# 2. 纯验证码输出（无需 jq，直接供 Shell / Playwright 使用）
+CODE=$(npx anbocode-cli extract "Order #99102 total \$49.00. Code: G-849201." --code-only)
 
-# 审计短信编码（揪出导致拆条成本翻倍的弯引号/破折号等隐形非 GSM 字符）
-npx anbocode-cli sms-audit "Your code is “482910” — valid for 5 min."
+# 3. CI 模板门禁（UCS-2 或超 1 条直接退出码 2，并导出零 CDN HTML 报告）
+npx anbocode-cli sms-audit "Your code is “482910” — valid for 5 min." \
+  --require-gsm7 --max-segments 1 --html sms-report.html
 
-# 解析与校验 ITU-T E.164 国际号码
-npx anbocode-cli phone "+1 (415) 555-0199"
+# 4. 批量模板审计
+npx anbocode-cli sms-audit --file templates.json --require-gsm7 --max-segments 1 --html batch-report.html
+
+# 5. E.164 与 Sender ID 国际合规矩阵
 npx anbocode-cli phone "07700 900123" --country GB
+npx anbocode-cli sender-id "AnBoCode" --countries US,GB,DE,SG,AU,JP
 
-# 本地生成或校验 RFC 6238 TOTP（2FA 测试）
-npx anbocode-cli totp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
-npx anbocode-cli totp "otpauth://totp/Example:qa@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example" --json
-```
+# 6. RFC 6238 TOTP 密钥强度审计 & RFC 4226 HOTP
+npx anbocode-cli totp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ --audit
+npx anbocode-cli hotp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ --counter 0 --digits 6
 
-### 2. 在线真机接码测试（可选配置 Key）
-
-前往 [www.anbocode.com](https://www.anbocode.com/) 获取 `otpk_...` 密钥后配置环境变量：
-
-```bash
-export ANBOCODE_API_KEY="otpk_your_key_here"
-
-npx anbocode-cli status
-npx anbocode-cli balance
-npx anbocode-cli catalog --country US --keyword tg
-npx anbocode-cli order --project tg --country US --wait --timeout 120 --auto-release --json
-npx anbocode-cli email create --site example.com --json
+# 7. 运行环境与 API 连通性自检
+npx anbocode-cli doctor
 ```
 
 ---
 
-## MCP Server 接入（Claude Code / Cursor / Windsurf）
-
-不填 `ANBOCODE_API_KEY` 也可直接调用全部 4 个离线 QA 工具：
+## MCP Server 接入（12 工具：6 离线免 Key + 6 在线 OpenAPI v1）
 
 ```json
 {
@@ -97,8 +93,7 @@ npx anbocode-cli email create --site example.com --json
 }
 ```
 
-### 提供 10 个 MCP 工具
-- **离线只读（4 个）**：`extract_otp_code`、`audit_sms_template`、`parse_e164_phone`、`generate_totp_code`
+- **离线免 Key（6 个）**：`extract_otp_code`、`audit_sms_template`、`audit_sms_batch`、`parse_e164_phone`、`audit_sender_id`、`generate_totp_code`
 - **在线 OpenAPI v1（6 个）**：`anbocode_status_balance`、`anbocode_search_catalog`、`anbocode_create_sms_order`、`anbocode_wait_sms_code`、`anbocode_release_order`、`anbocode_email_order`
 
 ---

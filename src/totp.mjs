@@ -13,7 +13,7 @@ export function decodeBase32(input) {
     .replace(/=+$/, "");
 
   if (!cleaned) {
-    throw new Error("TOTP secret is empty.");
+    throw new Error("OTP secret is empty.");
   }
 
   let bits = 0;
@@ -51,7 +51,7 @@ function computeHotp(keyBuffer, counter, digits, algorithm) {
 }
 
 /**
- * Parse an `otpauth://totp/...` URI.
+ * Parse an `otpauth://totp/...` or `otpauth://hotp/...` URI.
  */
 export function parseOtpAuthUri(uri) {
   let parsed;
@@ -66,8 +66,8 @@ export function parseOtpAuthUri(uri) {
   }
 
   const type = parsed.hostname.toLowerCase();
-  if (type !== "totp") {
-    throw new Error(`Only otpauth://totp URIs are supported (got "${type}").`);
+  if (type !== "totp" && type !== "hotp") {
+    throw new Error(`Only otpauth://totp and otpauth://hotp URIs are supported (got "${type}").`);
   }
 
   const label = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
@@ -81,19 +81,166 @@ export function parseOtpAuthUri(uri) {
   const issuer = parsed.searchParams.get("issuer") || labelIssuer || null;
   const digits = Number(parsed.searchParams.get("digits") || 6);
   const period = Number(parsed.searchParams.get("period") || 30);
+  const counterRaw = parsed.searchParams.get("counter");
+  const counter = counterRaw !== null ? Number(counterRaw) : 0;
   const algorithm = String(parsed.searchParams.get("algorithm") || "SHA1").toUpperCase();
 
   if (!Number.isInteger(digits) || digits < 6 || digits > 8) {
-    throw new Error(`Unsupported TOTP digits value: ${digits} (expected 6-8).`);
+    throw new Error(`Unsupported OTP digits value: ${digits} (expected 6-8).`);
   }
-  if (!Number.isInteger(period) || period <= 0) {
+  if (type === "totp" && (!Number.isInteger(period) || period <= 0)) {
     throw new Error(`Invalid TOTP period: ${period}.`);
   }
+  if (type === "hotp" && (!Number.isInteger(counter) || counter < 0)) {
+    throw new Error(`Invalid HOTP counter: ${counter}.`);
+  }
   if (!ALLOWED_ALGORITHMS.has(algorithm)) {
-    throw new Error(`Unsupported TOTP algorithm: ${algorithm} (expected SHA1, SHA256, or SHA512).`);
+    throw new Error(`Unsupported OTP algorithm: ${algorithm} (expected SHA1, SHA256, or SHA512).`);
   }
 
-  return { type, label, issuer, account, secret, digits, period, algorithm };
+  return { type, label, issuer, account, secret, digits, period, counter, algorithm };
+}
+
+/**
+ * Build a compliant `otpauth://totp/...` or `otpauth://hotp/...` URI.
+ */
+export function buildOtpAuthUri({
+  type = "totp",
+  issuer = "",
+  account = "user",
+  secret,
+  digits = 6,
+  period = 30,
+  counter = 0,
+  algorithm = "SHA1",
+} = {}) {
+  const kind = String(type || "totp").toLowerCase();
+  if (kind !== "totp" && kind !== "hotp") {
+    throw new Error(`Unsupported otpauth type: ${kind}`);
+  }
+  const cleanSecret = String(secret ?? "")
+    .toUpperCase()
+    .replace(/[\s-]+/g, "")
+    .replace(/=+$/, "");
+  decodeBase32(cleanSecret); // validate
+
+  const algo = String(algorithm || "SHA1").toUpperCase();
+  if (!ALLOWED_ALGORITHMS.has(algo)) {
+    throw new Error(`Unsupported OTP algorithm: ${algo}`);
+  }
+  if (!Number.isInteger(digits) || digits < 6 || digits > 8) {
+    throw new Error(`Unsupported OTP digits value: ${digits}`);
+  }
+
+  const label = issuer ? `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}` : encodeURIComponent(account);
+  const params = new URLSearchParams();
+  params.set("secret", cleanSecret);
+  if (issuer) params.set("issuer", issuer);
+  params.set("algorithm", algo);
+  params.set("digits", String(digits));
+  if (kind === "totp") {
+    params.set("period", String(period));
+  } else {
+    params.set("counter", String(counter));
+  }
+  return `otpauth://${kind}/${label}?${params.toString()}`;
+}
+
+/**
+ * Audit an OTP secret or otpauth URI for RFC 4226/6238 key entropy & config hygiene.
+ */
+export function auditTotpSecret(secretOrUri) {
+  let rawSecret = secretOrUri;
+  let algorithm = "SHA1";
+  let digits = 6;
+  let period = 30;
+  let type = "totp";
+
+  if (String(secretOrUri ?? "").trim().toLowerCase().startsWith("otpauth://")) {
+    const uri = parseOtpAuthUri(secretOrUri);
+    rawSecret = uri.secret;
+    algorithm = uri.algorithm;
+    digits = uri.digits;
+    period = uri.period;
+    type = uri.type;
+  }
+
+  const key = decodeBase32(rawSecret);
+  const keyBits = key.length * 8;
+  const warnings = [];
+  let grade = "strong";
+
+  if (keyBits < 128) {
+    grade = "weak";
+    warnings.push(`Secret entropy is ${keyBits} bits (< 128 bits minimum recommended by RFC 4226 Section 4).`);
+  } else if (keyBits < 160) {
+    grade = "acceptable";
+    warnings.push(`Secret entropy is ${keyBits} bits; RFC 4226 recommends 160+ bits for SHA1.`);
+  }
+
+  if (type === "totp" && period > 60) {
+    warnings.push(`TOTP period (${period}s) is unusually long; 30s is standard.`);
+  }
+
+  return {
+    type,
+    keyBytes: key.length,
+    keyBits,
+    algorithm,
+    digits,
+    period,
+    grade,
+    warnings,
+  };
+}
+
+/**
+ * Generate an RFC 4226 HOTP counter-based code.
+ */
+export function generateHotp({
+  secret,
+  counter = 0,
+  digits = 6,
+  algorithm = "SHA1",
+} = {}) {
+  let effectiveSecret = secret;
+  let effectiveCounter = counter;
+  let effectiveDigits = digits;
+  let effectiveAlgorithm = String(algorithm || "SHA1").toUpperCase();
+  let issuer = null;
+  let account = null;
+
+  if (String(secret ?? "").trim().toLowerCase().startsWith("otpauth://")) {
+    const uriData = parseOtpAuthUri(secret);
+    effectiveSecret = uriData.secret;
+    if (uriData.type === "hotp" && counter === 0) effectiveCounter = uriData.counter;
+    effectiveDigits = uriData.digits;
+    effectiveAlgorithm = uriData.algorithm;
+    issuer = uriData.issuer;
+    account = uriData.account;
+  }
+
+  if (!Number.isInteger(effectiveCounter) || effectiveCounter < 0) {
+    throw new Error(`Invalid HOTP counter: ${effectiveCounter}`);
+  }
+  if (!Number.isInteger(effectiveDigits) || effectiveDigits < 6 || effectiveDigits > 8) {
+    throw new Error(`Unsupported HOTP digits value: ${effectiveDigits} (expected 6-8).`);
+  }
+  if (!ALLOWED_ALGORITHMS.has(effectiveAlgorithm)) {
+    throw new Error(`Unsupported HOTP algorithm: ${effectiveAlgorithm}.`);
+  }
+
+  const key = decodeBase32(effectiveSecret);
+  const code = computeHotp(key, effectiveCounter, effectiveDigits, effectiveAlgorithm);
+
+  return {
+    code,
+    counter: effectiveCounter,
+    digits: effectiveDigits,
+    algorithm: effectiveAlgorithm,
+    ...(issuer ? { issuer } : {}),
+    ...(account ? { account } : {}),
+  };
 }
 
 /**

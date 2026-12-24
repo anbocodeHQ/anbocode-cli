@@ -1,8 +1,8 @@
 {
   "name": "anbocode-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mcpName": "io.github.anbocodeHQ/anbocode-cli",
-  "description": "Zero-dependency dual-mode CLI & MCP server: offline OTP extraction, WebOTP validation, GSM-7/UCS-2 SMS cost audit, E.164 phone parsing, RFC 6238 TOTP, and live AnBoCode OpenAPI v1 QA client.",
+  "description": "Zero-dependency OTP/SMS QA workbench, local webhook catcher, CI gate, Sender ID auditor, RFC 4226/6238 HOTP/TOTP, and AnBoCode OpenAPI v1 CLI & MCP server (12 tools).",
   "type": "module",
   "main": "./src/index.mjs",
   "exports": {

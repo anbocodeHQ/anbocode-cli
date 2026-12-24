@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.anbocodeHQ/anbocode-cli",
   "title": "AnBoCode OTP & SMS QA MCP Server",
-  "description": "Zero-dep OTP extraction, WebOTP, GSM-7/UCS-2 SMS audit, E.164, TOTP & AnBoCode OpenAPI v1.",
-  "version": "0.1.0",
+  "description": "OTP/SMS QA workbench, webhook catcher, CI gate, Sender ID, HOTP/TOTP & OpenAPI v1 (12 tools).",
+  "version": "0.2.0",
   "websiteUrl": "https://www.anbocode.com/",
   "repository": {
     "url": "https://github.com/anbocodeHQ/anbocode-cli",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "anbocode-cli",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "transport": {
         "type": "stdio"
       },

@@ -1,6 +1,6 @@
 FROM node:22-alpine
 
-ARG VERSION=0.1.0
+ARG VERSION=0.2.0
 
 LABEL org.opencontainers.image.title="AnBoCode OTP & SMS QA CLI & MCP Server" \
       org.opencontainers.image.description="Zero-dependency dual-mode CLI and MCP server for offline OTP extraction, WebOTP validation, GSM-7/UCS-2 SMS segment auditing, E.164 parsing, RFC 6238 TOTP, and AnBoCode OpenAPI v1 QA testing." \

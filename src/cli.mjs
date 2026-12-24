@@ -1,16 +1,19 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { extractOtp } from "./extract.mjs";
-import { auditSmsText } from "./sms-audit.mjs";
+import { auditSmsBatch, auditSmsText, evaluateSmsGate, renderSmsAuditHtml } from "./sms-audit.mjs";
 import { parsePhone } from "./phone.mjs";
-import { generateTotp, verifyTotp } from "./totp.mjs";
-import { AnBoCodeClient, DEFAULT_BASE_URL } from "./client.mjs";
+import { auditSenderId } from "./sender-id.mjs";
+import { auditTotpSecret, generateHotp, generateTotp, verifyTotp } from "./totp.mjs";
+import { AnBoCodeClient, DEFAULT_BASE_URL, maskApiKey } from "./client.mjs";
 import { startMcpServer } from "./mcp.mjs";
+import { startWorkbenchServer } from "./server.mjs";
 
 const PKG = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 const VALUE_FLAGS = new Set([
   "domain",
   "country",
+  "countries",
   "keyword",
   "project",
   "channel",
@@ -18,10 +21,17 @@ const VALUE_FLAGS = new Set([
   "operator",
   "exclude-prefixes",
   "max-coins",
+  "max-segments",
+  "min-confidence",
+  "require-webotp",
+  "file",
+  "html",
+  "port",
   "site",
   "timeout",
   "interval",
   "verify",
+  "counter",
   "digits",
   "period",
   "algorithm",
@@ -59,7 +69,7 @@ function parseArgs(argv) {
         flags[key] = arg.slice(eq + 1);
       } else {
         const key = arg.slice(2);
-        if (VALUE_FLAGS.has(key) && i + 1 < argv.length) {
+        if (VALUE_FLAGS.has(key) && i + 1 < argv.length && !argv[i + 1].startsWith("--")) {
           flags[key] = argv[i + 1];
           i += 1;
         } else {
@@ -84,7 +94,7 @@ async function readStdinText() {
 }
 
 function printHelp() {
-  console.log(`anbocode-cli v${PKG.version} — Zero-dependency OTP/SMS QA Toolkit & AnBoCode OpenAPI v1 Client
+  console.log(`anbocode-cli v${PKG.version} — Zero-dependency OTP/SMS QA Toolkit, Webhook Catcher & AnBoCode OpenAPI v1 Client
 
 For lawful, authorized development, QA, E2E testing, and SMS delivery checks only.
 Website: https://www.anbocode.com/
@@ -92,20 +102,31 @@ Website: https://www.anbocode.com/
 USAGE
   anbocode-cli <command> [args] [options]
 
-OFFLINE TOOLS (no API key required)
-  extract [text] [--domain <host>] [--json]
-      Extract OTP code with multi-language hints, WebOTP validation & false-positive filtering.
-      Reads from stdin when [text] is omitted.
+OFFLINE QA TOOLS (no API key required)
+  serve [--port 0] [--open]
+      Launch zero-dep local QA Workbench + SMS Webhook Catcher (POST /webhook/sms) on 127.0.0.1.
 
-  sms-audit [text] [--domain <host>] [--json]
-      Audit SMS encoding (GSM-7 vs UCS-2), segments, hidden characters, and cost savings.
-      Reads from stdin when [text] is omitted.
+  extract [text] [--domain <host>] [--code-only] [--json]
+      Extract OTP code with multi-language hints, WebOTP validation & false-positive filtering.
+
+  sms-audit [text] [--file <path>] [--max-segments <n>] [--require-gsm7] [--require-webotp [domain]]
+            [--min-confidence <0..1>] [--html <out.html>] [--json]
+      Audit GSM-7 vs UCS-2 segments, hidden Unicode & batch templates. Exits with code 2 on CI gate failure.
 
   phone <number> [--country <ISO>] [--json]
       Validate and normalize phone numbers to ITU-T E.164 format.
 
-  totp <base32-or-otpauth-uri> [--verify <code>] [--digits 6] [--period 30] [--algorithm SHA1] [--json]
-      Generate or verify RFC 6238 TOTP codes for 2FA QA testing.
+  sender-id <name> [--countries US,GB,DE,SG,AU,JP] [--json]
+      Validate Alphanumeric Sender ID formatting and inspect per-country compliance rules.
+
+  totp <base32-or-otpauth-uri> [--verify <code>] [--audit] [--digits 6] [--period 30] [--algorithm SHA1] [--json]
+      Generate, verify, or audit RFC 6238 TOTP codes & secret entropy.
+
+  hotp <base32-or-otpauth-uri> [--counter 0] [--digits 6] [--algorithm SHA1] [--json]
+      Generate RFC 4226 counter-based HOTP codes.
+
+  doctor [--json]
+      Check Node.js runtime, OpenAPI spec reachability, and optional API key status.
 
 LIVE ANBOCODE OPENAPI v1 (requires ANBOCODE_API_KEY or --api-key)
   status [--json]
@@ -123,26 +144,27 @@ LIVE ANBOCODE OPENAPI v1 (requires ANBOCODE_API_KEY or --api-key)
   offers --project <id> [--country <ISO>] [--channel <code>] [--json]
       Get verification offers (sms/call/voice) and operators.
 
-  order --project <id> [--country <ISO>] [--wait] [--timeout 120] [--interval 5] [--auto-release] [--json]
+  order --project <id> [--country <ISO>] [--wait] [--code-only] [--timeout 120] [--interval 5] [--auto-release] [--json]
       Reserve a QA test phone number (optionally poll until code arrives).
 
   orders [--status <s>] [--page 1] [--page-size 20] [--json]
       List phone verification orders.
 
-  wait <orderId> [--timeout 120] [--interval 5] [--auto-release] [--json]
+  wait <orderId> [--code-only] [--timeout 120] [--interval 5] [--auto-release] [--json]
       Poll an order until a verification code arrives or timeout occurs.
 
   release <orderId> [--kind sms|email] [--json]
       Release a waiting order and refund reserved coins.
 
-  email <create|get|wait|list> [orderId] [--site <domain>] [--timeout 120] [--auto-release] [--json]
+  email <create|get|wait|list> [orderId] [--site <domain>] [--code-only] [--timeout 120] [--auto-release] [--json]
       Manage temporary QA email verification orders.
 
 MCP SERVER
   mcp
-      Start zero-dependency stdio MCP server (10 tools: 4 offline + 6 live OpenAPI v1).
+      Start zero-dependency stdio MCP server (12 tools: 6 offline + 6 live OpenAPI v1).
 
 GLOBAL OPTIONS
+  --code-only     Print only the bare OTP code (ideal for shell/CI piping without jq)
   --json          Emit structured JSON output
   --api-key       Override ANBOCODE_API_KEY environment variable
   --base-url      Override API base URL (default: ${DEFAULT_BASE_URL})
@@ -177,7 +199,7 @@ function printExtractHuman(res) {
   for (const w of res.warnings || []) console.log(`Warning:    ${w}`);
 }
 
-function printSmsAuditHuman(res) {
+function printSmsAuditHuman(res, gate) {
   console.log(`Encoding:   ${res.encoding}`);
   console.log(`Length:     ${res.lengthChars} chars / ${res.units} ${res.encoding === "GSM-7" ? "septets" : "UTF-16 units"}`);
   console.log(`Segments:   ${res.segments} (max ${res.maxPerSegment}/segment, ${res.remainingInLastSegment} remaining)`);
@@ -196,6 +218,9 @@ function printSmsAuditHuman(res) {
     console.log(`WebOTP:     ${res.webOtp.valid ? "valid" : "invalid"}`);
   }
   for (const w of res.warnings || []) console.log(`Warning:    ${w}`);
+  if (gate && !gate.passed) {
+    for (const v of gate.violations) console.log(`CI FAIL:    ${v}`);
+  }
 }
 
 function printPhoneHuman(res) {
@@ -207,9 +232,20 @@ function printPhoneHuman(res) {
   for (const issue of res.issues || []) console.log(`Issue:      ${issue}`);
 }
 
+function printSenderIdHuman(res) {
+  console.log(`Sender ID:  ${res.senderId} (${res.kind}, ${res.length} chars)`);
+  console.log(`Valid:      ${res.valid ? "yes" : "no"}`);
+  for (const issue of res.issues || []) console.log(`Issue:      ${issue}`);
+  for (const w of res.warnings || []) console.log(`Warning:    ${w}`);
+  for (const row of res.matrix || []) {
+    console.log(`  ${row.country.padEnd(3)} ${row.status.padEnd(28)} ${row.note}`);
+  }
+}
+
 export async function runCli(argv = process.argv.slice(2)) {
   const { flags, positionals } = parseArgs(argv);
   const asJson = Boolean(flags.json);
+  const codeOnly = Boolean(flags["code-only"]);
 
   if (flags.version) {
     console.log(PKG.version);
@@ -224,25 +260,130 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (cmd === "mcp") {
     startMcpServer();
-    return null; // Keep process alive reading stdin
+    return null;
+  }
+
+  if (cmd === "serve") {
+    const port = flags.port !== undefined ? Number(flags.port) : 0;
+    const instance = await startWorkbenchServer({ port, open: Boolean(flags.open) });
+    console.log(`AnBoCode QA Workbench running at ${instance.url}`);
+    console.log(`Local SMS Webhook Catcher: POST ${instance.url}/webhook/sms`);
+    console.log("Press Ctrl+C to stop.");
+    return null;
+  }
+
+  if (cmd === "doctor") {
+    const baseUrl = typeof flags["base-url"] === "string" ? flags["base-url"] : process.env.ANBOCODE_API_BASE || DEFAULT_BASE_URL;
+    const apiKey = typeof flags["api-key"] === "string" ? flags["api-key"] : process.env.ANBOCODE_API_KEY || "";
+    const report = {
+      cliVersion: PKG.version,
+      nodeVersion: process.version,
+      nodeOk: Number(process.versions.node.split(".")[0]) >= 20,
+      baseUrl,
+      openApiSpec: { reachable: false, status: 0 },
+      apiKey: { configured: Boolean(apiKey), masked: apiKey ? maskApiKey(apiKey) : null },
+      liveCheck: null,
+    };
+
+    try {
+      const res = await fetch(`${baseUrl.replace(/\/+$/, "")}/openapi.json`, { method: "GET" });
+      report.openApiSpec = { reachable: res.ok, status: res.status };
+    } catch (err) {
+      report.openApiSpec = { reachable: false, status: 0, error: err.message };
+    }
+
+    if (apiKey) {
+      try {
+        const client = new AnBoCodeClient({ apiKey, baseUrl });
+        const [status, balance] = await Promise.all([client.getStatus(), client.getBalance()]);
+        report.liveCheck = { ok: true, enabled: status.enabled, balanceUsd: balance.balance_usd };
+      } catch (err) {
+        report.liveCheck = { ok: false, error: err.message };
+      }
+    }
+
+    if (asJson) {
+      outputJson(report);
+    } else {
+      console.log(`CLI:          anbocode-cli v${report.cliVersion}`);
+      console.log(`Node.js:      ${report.nodeVersion} (${report.nodeOk ? "ok" : "requires >=20"})`);
+      console.log(`OpenAPI Spec: ${report.openApiSpec.reachable ? `reachable (HTTP ${report.openApiSpec.status})` : `unreachable (${report.openApiSpec.error || report.openApiSpec.status})`}`);
+      console.log(`API Key:      ${report.apiKey.configured ? `configured (${report.apiKey.masked})` : "not set (offline tools still ready)"}`);
+      if (report.liveCheck) {
+        console.log(`Live Check:   ${report.liveCheck.ok ? `ok ($${report.liveCheck.balanceUsd} USD)` : `failed (${report.liveCheck.error})`}`);
+      }
+    }
+    return report.nodeOk ? 0 : 1;
   }
 
   if (cmd === "extract") {
     const text = positionals.slice(1).join(" ") || (await readStdinText());
     if (!text) throw new Error("Provide SMS text as an argument or pipe it via stdin.");
     const res = extractOtp(text, { expectedDomain: typeof flags.domain === "string" ? flags.domain : undefined });
+    if (codeOnly) {
+      if (res.found) console.log(res.code);
+      return res.found ? 0 : 1;
+    }
     if (asJson) outputJson(res);
     else printExtractHuman(res);
     return res.found ? 0 : 1;
   }
 
   if (cmd === "sms-audit") {
+    const gateOpts = {
+      maxSegments: flags["max-segments"] !== undefined ? Number(flags["max-segments"]) : undefined,
+      requireGsm7: Boolean(flags["require-gsm7"]),
+      requireWebOtp: flags["require-webotp"],
+      minConfidence: flags["min-confidence"] !== undefined ? Number(flags["min-confidence"]) : undefined,
+    };
+    const hasGate =
+      gateOpts.maxSegments !== undefined ||
+      gateOpts.requireGsm7 ||
+      Boolean(gateOpts.requireWebOtp) ||
+      gateOpts.minConfidence !== undefined;
+
+    if (typeof flags.file === "string") {
+      const content = readFileSync(flags.file, "utf8");
+      let items;
+      if (flags.file.toLowerCase().endsWith(".json")) {
+        items = JSON.parse(content);
+      } else {
+        items = content
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line, i) => ({ id: `line-${i + 1}`, text: line }));
+      }
+      const batch = auditSmsBatch(items, gateOpts);
+      if (typeof flags.html === "string") {
+        writeFileSync(flags.html, renderSmsAuditHtml(batch), "utf8");
+      }
+      if (asJson) outputJson(batch);
+      else {
+        console.log(`Batch Audit: ${batch.passed}/${batch.total} passed, ${batch.failed} failed, ${batch.totalSegments} total segment(s), ${batch.totalSegmentsSaved} potential savings.`);
+        for (const r of batch.results) {
+          if (!r.gate.passed) console.log(`  FAIL ${r.id}: ${r.gate.violations.join(" ")}`);
+        }
+      }
+      return batch.failed > 0 ? 2 : 0;
+    }
+
     const text = positionals.slice(1).join(" ") || (await readStdinText());
-    if (!text) throw new Error("Provide SMS template text as an argument or pipe it via stdin.");
-    const res = auditSmsText(text, { expectedDomain: typeof flags.domain === "string" ? flags.domain : undefined });
-    if (asJson) outputJson(res);
-    else printSmsAuditHuman(res);
-    return 0;
+    if (!text) throw new Error("Provide SMS template text as an argument, use --file <path>, or pipe via stdin.");
+    const expectedDomain =
+      typeof flags.domain === "string"
+        ? flags.domain
+        : typeof flags["require-webotp"] === "string"
+        ? flags["require-webotp"]
+        : undefined;
+    const res = auditSmsText(text, { expectedDomain });
+    const gate = hasGate ? evaluateSmsGate(res, gateOpts) : null;
+    if (typeof flags.html === "string") {
+      writeFileSync(flags.html, renderSmsAuditHtml(res, { text, gate }), "utf8");
+    }
+    if (asJson) outputJson(gate ? { ...res, gate } : res);
+    else printSmsAuditHuman(res, gate);
+    return gate && !gate.passed ? 2 : 0;
   }
 
   if (cmd === "phone") {
@@ -254,28 +395,70 @@ export async function runCli(argv = process.argv.slice(2)) {
     return res.valid ? 0 : 1;
   }
 
+  if (cmd === "sender-id") {
+    const name = positionals[1];
+    if (!name) throw new Error("Usage: anbocode-cli sender-id <name> [--countries US,GB,DE]");
+    const countries =
+      typeof flags.countries === "string"
+        ? flags.countries.split(",").map((s) => s.trim()).filter(Boolean)
+        : undefined;
+    const res = auditSenderId(name, { countries });
+    if (asJson) outputJson(res);
+    else printSenderIdHuman(res);
+    return res.valid ? 0 : 1;
+  }
+
+  if (cmd === "hotp") {
+    const secret = positionals[1];
+    if (!secret) throw new Error("Usage: anbocode-cli hotp <base32-or-otpauth-uri> [--counter 0]");
+    const res = generateHotp({
+      secret,
+      counter: flags.counter !== undefined ? Number(flags.counter) : 0,
+      digits: flags.digits ? Number(flags.digits) : 6,
+      algorithm: typeof flags.algorithm === "string" ? flags.algorithm : "SHA1",
+    });
+    if (codeOnly) {
+      console.log(res.code);
+      return 0;
+    }
+    if (asJson) outputJson(res);
+    else console.log(`${res.code}  (counter=${res.counter}, ${res.algorithm}/${res.digits} digits)`);
+    return 0;
+  }
+
   if (cmd === "totp") {
     const secret = positionals[1];
-    if (!secret) throw new Error("Usage: anbocode-cli totp <base32-or-otpauth-uri> [--verify <code>]");
+    if (!secret) throw new Error("Usage: anbocode-cli totp <base32-or-otpauth-uri> [--verify <code>] [--audit]");
     const opts = {
       secret,
       digits: flags.digits ? Number(flags.digits) : 6,
       period: flags.period ? Number(flags.period) : 30,
       algorithm: typeof flags.algorithm === "string" ? flags.algorithm : "SHA1",
     };
+    const securityAudit = flags.audit ? auditTotpSecret(secret) : null;
     if (typeof flags.verify === "string") {
       const res = verifyTotp({
         ...opts,
         token: flags.verify,
         window: flags.window ? Number(flags.window) : 1,
       });
-      if (asJson) outputJson(res);
+      if (asJson) outputJson(securityAudit ? { ...res, securityAudit } : res);
       else console.log(res.valid ? `Valid (delta=${res.delta})` : `Invalid (expected ${res.expected})`);
       return res.valid ? 0 : 1;
     }
     const res = generateTotp(opts);
-    if (asJson) outputJson(res);
-    else console.log(`${res.code}  (expires in ${res.remainingSec}s, ${res.algorithm}/${res.digits} digits)`);
+    if (codeOnly) {
+      console.log(res.code);
+      return 0;
+    }
+    if (asJson) outputJson(securityAudit ? { ...res, securityAudit } : res);
+    else {
+      console.log(`${res.code}  (expires in ${res.remainingSec}s, ${res.algorithm}/${res.digits} digits)`);
+      if (securityAudit) {
+        console.log(`Security:   ${securityAudit.grade} (${securityAudit.keyBits} bits)`);
+        for (const w of securityAudit.warnings) console.log(`Warning:    ${w}`);
+      }
+    }
     return 0;
   }
 
@@ -338,6 +521,10 @@ export async function runCli(argv = process.argv.slice(2)) {
         intervalSec: flags.interval ? Number(flags.interval) : 5,
         autoRelease: Boolean(flags["auto-release"]),
       });
+      if (codeOnly) {
+        if (final.extractedOtp) console.log(final.extractedOtp);
+        return final.status === "received" && final.extractedOtp ? 0 : 1;
+      }
       outputJson(final);
       return final.status === "received" ? 0 : 1;
     }
@@ -364,6 +551,10 @@ export async function runCli(argv = process.argv.slice(2)) {
       intervalSec: flags.interval ? Number(flags.interval) : 5,
       autoRelease: Boolean(flags["auto-release"]),
     });
+    if (codeOnly) {
+      if (res.extractedOtp) console.log(res.extractedOtp);
+      return res.status === "received" && res.extractedOtp ? 0 : 1;
+    }
     outputJson(res);
     return res.status === "received" ? 0 : 1;
   }
@@ -398,6 +589,10 @@ export async function runCli(argv = process.argv.slice(2)) {
         intervalSec: flags.interval ? Number(flags.interval) : 5,
         autoRelease: Boolean(flags["auto-release"]),
       });
+      if (codeOnly) {
+        if (res.extractedOtp) console.log(res.extractedOtp);
+        return res.status === "received" && res.extractedOtp ? 0 : 1;
+      }
       outputJson(res);
       return res.status === "received" ? 0 : 1;
     }

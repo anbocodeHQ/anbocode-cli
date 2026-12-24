@@ -2,13 +2,13 @@
 
 # anbocode-cli
 
-**Zero-dependency dual-mode CLI &amp; MCP server for QA and E2E verification testing — offline multi-language OTP extraction, WebOTP validation, GSM-7 / UCS-2 SMS segment auditing, E.164 phone parsing, RFC 6238 TOTP debugging, and the live AnBoCode OpenAPI v1 client.**
+**Zero-dependency OTP/SMS QA workbench, local webhook catcher, CI template gate, Sender ID compliance auditor, RFC 4226/6238 HOTP &amp; TOTP debugger, and live AnBoCode OpenAPI v1 client — CLI + 12-tool MCP server.**
 
 <p>
   <img src="https://img.shields.io/badge/node-%3E%3D20-0958D9?style=flat-square&labelColor=0F172A" alt="Node.js >= 20" />
   <img src="https://img.shields.io/badge/dependencies-0-0958D9?style=flat-square&labelColor=0F172A" alt="Zero Dependencies" />
-  <img src="https://img.shields.io/badge/version-0.1.0-0958D9?style=flat-square&labelColor=0F172A" alt="v0.1.0" />
-  <img src="https://img.shields.io/badge/mcp%20tools-10-0958D9?style=flat-square&labelColor=0F172A" alt="10 MCP Tools" />
+  <img src="https://img.shields.io/badge/version-0.2.0-0958D9?style=flat-square&labelColor=0F172A" alt="v0.2.0" />
+  <img src="https://img.shields.io/badge/mcp%20tools-12-0958D9?style=flat-square&labelColor=0F172A" alt="12 MCP Tools" />
   <img src="https://img.shields.io/badge/license-MIT-0958D9?style=flat-square&labelColor=0F172A" alt="MIT License" />
   <a href="https://www.anbocode.com/"><img src="https://img.shields.io/badge/website-anbocode.com-0958D9?style=flat-square&labelColor=0F172A" alt="AnBoCode" /></a>
 </p>
@@ -21,8 +21,8 @@
 </p>
 
 ```bash
-# Works instantly offline with zero API key
-npx anbocode-cli extract "Your verification code is 482910. Expires in 5 minutes."
+# Launch the zero-dep local QA Workbench + SMS Webhook Catcher (127.0.0.1)
+npx anbocode-cli serve --open
 ```
 
 </div>
@@ -31,56 +31,79 @@ npx anbocode-cli extract "Your verification code is 482910. Expires in 5 minutes
 
 ---
 
-## Dual-Mode Architecture
+## How `anbocode-cli` Compares
 
-| Mode | Auth Required | Capabilities |
-| :--- | :---: | :--- |
-| **Offline QA Utilities** | None | Multi-language OTP extractor (EN/ZH/JA/KO/ES/FR/DE/RU/PT), WICG WebOTP line validator, GSM-7 / UCS-2 SMS segment &amp; cost auditor, ITU-T E.164 phone parser, RFC 6238 TOTP &amp; `otpauth://` debugger |
-| **Live AnBoCode OpenAPI v1** | `ANBOCODE_API_KEY` | Service status &amp; balance, 180+ countries &amp; regions catalog/offers, QA test phone &amp; temporary email orders, polling with automatic OTP extraction, timeout auto-release with refund |
+| Capability | Plain Regex | Twilio Calc (Web) | `oathtool` | SMS-Activate Scripts | Mailosaur ($99+/mo) | **`anbocode-cli` v0.2.0** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Multi-language OTP + WebOTP + Anti-FP Filtering | No | No | No | No | Partial | **Yes** (Offline) |
+| GSM-7 / UCS-2 Audit + Hidden Char Normalization | No | Yes | No | No | No | **Yes** (Offline) |
+| Batch Template CI Gate (`--max-segments`, Exit `2`) | No | No | No | No | No | **Yes** |
+| Standalone Flat HTML QA Report (`--html`) | No | No | No | No | Paid | **Yes** (Zero-CDN) |
+| E.164 Phone + Alphanumeric Sender ID Matrix | No | No | No | No | No | **Yes** (15 countries) |
+| RFC 6238 TOTP + RFC 4226 HOTP + Secret Audit | No | No | Partial | No | No | **Yes** |
+| Local Webhook Catcher (`POST /webhook/sms`) | No | No | No | No | Paid Cloud | **Yes** (`serve` mode) |
+| Live Real-Number &amp; Temp-Email QA API | No | No | No | Fragile | Yes ($$$) | **Yes** (Auto-refund) |
+| Zero-Dep Local MCP Server for AI Agents | No | No | No | No | No | **Yes** (12 Tools) |
 
 ---
 
 ## Quick Start (CLI)
 
-### 1. Offline Tools (No Key Required)
+### 1. Local QA Workbench &amp; SMS Webhook Catcher (No Key Required)
 
 ```bash
-# Extract OTP code while suppressing prices, dates, times, and order IDs
-npx anbocode-cli extract "Order #99102 total \$49.00. Your login code is G-849201." --json
+# Start interactive 4-tab Workbench + local webhook catcher on 127.0.0.1
+npx anbocode-cli serve --port 4010 --open
 
-# Validate a WICG WebOTP SMS template
-npx anbocode-cli extract $'Your code is 628419.\n@app.example.com #628419' --domain app.example.com
+# Send JSON or Twilio form-encoded SMS webhooks to test your app offline
+curl -X POST http://127.0.0.1:4010/webhook/sms \
+  -H "Content-Type: application/json" \
+  -d '{"from":"AnBoCode","to":"+14155550199","text":"Your login code is 482910."}'
 
-# Audit GSM-7 vs UCS-2 encoding & catch hidden smart punctuation that doubles SMS cost
-npx anbocode-cli sms-audit "Your code is “482910” — valid for 5 min."
-
-# Parse & validate an ITU-T E.164 phone number
-npx anbocode-cli phone "+1 (415) 555-0199"
-npx anbocode-cli phone "07700 900123" --country GB
-
-# Generate or verify RFC 6238 TOTP codes for 2FA QA testing
-npx anbocode-cli totp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
-npx anbocode-cli totp "otpauth://totp/Example:qa@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Example" --json
+# Long-poll the captured inbox from Playwright / CI tests
+curl "http://127.0.0.1:4010/api/inbox?to=+14155550199&waitSec=10"
 ```
 
-### 2. Live AnBoCode OpenAPI v1 (Optional Key)
+### 2. Offline QA Utilities &amp; CI Gates (No Key Required)
+
+```bash
+# Bare OTP code piping without jq (--code-only)
+CODE=$(npx anbocode-cli extract "Order #99102 total \$49.00. Code: G-849201." --code-only)
+
+# CI Policy Gate: fail with exit code 2 on UCS-2 or >1 segment & export flat HTML report
+npx anbocode-cli sms-audit "Your code is “482910” — valid for 5 min." \
+  --require-gsm7 --max-segments 1 --html sms-report.html
+
+# Batch-audit templates from JSON or TXT
+npx anbocode-cli sms-audit --file templates.json --require-gsm7 --max-segments 1 --html batch-report.html
+
+# E.164 phone parsing & Alphanumeric Sender ID regional compliance matrix
+npx anbocode-cli phone "07700 900123" --country GB
+npx anbocode-cli sender-id "AnBoCode" --countries US,GB,DE,SG,AU,JP
+
+# RFC 6238 TOTP (with secret bit-strength audit) & RFC 4226 HOTP
+npx anbocode-cli totp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ --audit
+npx anbocode-cli hotp GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ --counter 0 --digits 6
+
+# Runtime & API reachability diagnostics
+npx anbocode-cli doctor
+```
+
+### 3. Live AnBoCode OpenAPI v1 (Optional Key)
 
 Get an API key (`otpk_...`) from [www.anbocode.com](https://www.anbocode.com/) and export it:
 
 ```bash
 export ANBOCODE_API_KEY="otpk_your_key_here"
 
-# Check service status & balance (1000 coins = $1.00 USD)
 npx anbocode-cli status
 npx anbocode-cli balance
-
-# Browse priced QA services & real-time stock
 npx anbocode-cli catalog --country US --keyword tg
 
-# Reserve a test phone number, poll for the SMS code, and auto-refund on timeout
-npx anbocode-cli order --project tg --country US --wait --timeout 120 --auto-release --json
+# Reserve a test phone number, poll for SMS, print bare OTP, auto-refund on timeout
+CODE=$(npx anbocode-cli order --project tg --country US --wait --timeout 120 --auto-release --code-only)
 
-# Manage temporary QA email verification orders
+# Temporary QA email verification orders
 npx anbocode-cli email create --site example.com --json
 npx anbocode-cli email wait 12345 --timeout 120 --auto-release --json
 ```
@@ -89,7 +112,7 @@ npx anbocode-cli email wait 12345 --timeout 120 --auto-release --json
 
 ## MCP Server Setup (Claude Code / Cursor / Windsurf / Claude Desktop)
 
-Add `anbocode-cli` to your MCP client configuration (the 4 offline tools work immediately even if `ANBOCODE_API_KEY` is omitted):
+All 6 offline tools work immediately even when `ANBOCODE_API_KEY` is omitted:
 
 ```json
 {
@@ -105,14 +128,16 @@ Add `anbocode-cli` to your MCP client configuration (the 4 offline tools work im
 }
 ```
 
-### Exposed MCP Tools (10)
+### Exposed MCP Tools (12)
 
 | Tool | Mode | Read-Only | Purpose |
 | :--- | :---: | :---: | :--- |
 | `extract_otp_code` | Offline | Yes | Multi-language OTP extractor + WebOTP check + false-positive suppression |
 | `audit_sms_template` | Offline | Yes | GSM-7 vs UCS-2 segment count, hidden Unicode detection &amp; ASCII savings |
+| `audit_sms_batch` | Offline | Yes | Batch template audit with CI policy gates &amp; total savings summary |
 | `parse_e164_phone` | Offline | Yes | E.164 normalization, country calling code detection &amp; masking |
-| `generate_totp_code` | Offline | Yes | RFC 6238 TOTP generation &amp; verification (`otpauth://` supported) |
+| `audit_sender_id` | Offline | Yes | Alphanumeric Sender ID GSM check &amp; 15-country compliance matrix |
+| `generate_totp_code` | Offline | Yes | RFC 6238 TOTP &amp; RFC 4226 HOTP generation/verification + entropy audit |
 | `anbocode_status_balance` | Live API | Yes | Service status, TTL limits &amp; USD/coin balance |
 | `anbocode_search_catalog` | Live API | Yes | Priced QA services, stock &amp; optional `/offers` quotes |
 | `anbocode_create_sms_order` | Live API | No | Reserve a test phone number (auto-refunds if no code arrives) |
@@ -121,23 +146,6 @@ Add `anbocode-cli` to your MCP client configuration (the 4 offline tools work im
 | `anbocode_email_order` | Live API | No | Create, inspect, wait on, or list temporary QA email orders |
 
 ---
-
-## Programmatic Usage (Node.js &gt;= 20)
-
-```js
-import {
-  extractOtp,
-  auditSmsText,
-  parsePhone,
-  generateTotp,
-  AnBoCodeClient,
-} from "anbocode-cli";
-
-const otp = extractOtp("Your verification code is 482910. Expires in 5 min.");
-const sms = auditSmsText("Your code is “482910” — do not share.");
-const num = parsePhone("+44 7700 900123");
-const totp = generateTotp({ secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" });
-```
 
 ## Development
 

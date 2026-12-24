@@ -1,12 +1,13 @@
 import { extractOtp } from "./extract.mjs";
-import { auditSmsText } from "./sms-audit.mjs";
+import { auditSmsBatch, auditSmsText } from "./sms-audit.mjs";
 import { parsePhone } from "./phone.mjs";
-import { generateTotp, verifyTotp } from "./totp.mjs";
+import { auditSenderId } from "./sender-id.mjs";
+import { auditTotpSecret, generateHotp, generateTotp, verifyTotp } from "./totp.mjs";
 import { AnBoCodeClient } from "./client.mjs";
 
 const SERVER_INFO = {
   name: "io.github.anbocodeHQ/anbocode-cli",
-  version: "0.1.0",
+  version: "0.2.0",
 };
 
 const TOOLS = [
@@ -45,6 +46,43 @@ const TOOLS = [
     },
   },
   {
+    name: "audit_sms_batch",
+    description:
+      "Offline, zero-key batch SMS template auditor with CI policy gate checks (maxSegments, requireGsm7, requireWebOtp, minConfidence) and total segment savings summary.",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          description: "Array of template objects ({ id?, text, expectedDomain? }) or raw strings.",
+          items: {
+            oneOf: [
+              { type: "string" },
+              {
+                type: "object",
+                required: ["text"],
+                properties: {
+                  id: { type: "string" },
+                  text: { type: "string" },
+                  expectedDomain: { type: "string" },
+                },
+              },
+            ],
+          },
+        },
+        maxSegments: { type: "integer", description: "Optional max SMS segments allowed per template." },
+        requireGsm7: { type: "boolean", description: "Fail templates forced into UCS-2 encoding." },
+        requireWebOtp: {
+          oneOf: [{ type: "boolean" }, { type: "string" }],
+          description: "Require a valid WebOTP line (true or expected domain string).",
+        },
+        minConfidence: { type: "number", description: "Minimum OTP extraction confidence (0-1)." },
+      },
+    },
+  },
+  {
     name: "parse_e164_phone",
     description:
       "Offline, zero-key ITU-T E.164 phone number parser, normalizer, and validator with country calling code detection and privacy masking.",
@@ -62,18 +100,37 @@ const TOOLS = [
     },
   },
   {
+    name: "audit_sender_id",
+    description:
+      "Offline, zero-key SMS Alphanumeric Sender ID auditor: validates GSM 11-char rules and returns per-country delivery compliance guidance (supported / pre-registration required / numeric fallback).",
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["senderId"],
+      properties: {
+        senderId: { type: "string", description: "Alphanumeric or numeric Sender ID (e.g. 'AnBoCode')." },
+        countries: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional ISO alpha-2 destination countries (default: US, GB, DE, SG, AU, JP).",
+        },
+      },
+    },
+  },
+  {
     name: "generate_totp_code",
     description:
-      "Offline, zero-key RFC 6238 TOTP generator and verifier supporting Base32 secrets or `otpauth://totp/...` URIs (SHA1/SHA256/SHA512) for 2FA QA testing.",
+      "Offline, zero-key RFC 6238 TOTP & RFC 4226 HOTP generator/verifier with secret bit-length security audit (Base32 secrets or `otpauth://` URIs, SHA1/SHA256/SHA512).",
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["secret"],
       properties: {
-        secret: { type: "string", description: "Base32 secret or full otpauth://totp/... URI." },
-        verifyToken: { type: "string", description: "Optional candidate code to verify instead of only generating." },
+        secret: { type: "string", description: "Base32 secret or full otpauth://totp|hotp/... URI." },
+        verifyToken: { type: "string", description: "Optional candidate TOTP code to verify." },
+        counter: { type: "integer", description: "Optional non-negative counter to run RFC 4226 HOTP mode." },
         digits: { type: "integer", description: "Code length (6-8, default 6)." },
-        period: { type: "integer", description: "Time step in seconds (default 30)." },
+        period: { type: "integer", description: "TOTP time step in seconds (default 30)." },
         algorithm: { type: "string", enum: ["SHA1", "SHA256", "SHA512"], description: "HMAC algorithm (default SHA1)." },
         window: { type: "integer", description: "Verification clock drift window in steps (default 1)." },
       },
@@ -225,27 +282,55 @@ export async function handleMcpRequest(msg) {
       } else if (name === "audit_sms_template") {
         if (typeof args.text !== "string") throw new Error("Missing required string parameter: text");
         data = auditSmsText(args.text, { expectedDomain: args.expectedDomain });
+      } else if (name === "audit_sms_batch") {
+        if (!Array.isArray(args.items)) throw new Error("Missing required array parameter: items");
+        data = auditSmsBatch(args.items, {
+          maxSegments: args.maxSegments,
+          requireGsm7: Boolean(args.requireGsm7),
+          requireWebOtp: args.requireWebOtp,
+          minConfidence: args.minConfidence,
+        });
       } else if (name === "parse_e164_phone") {
         if (typeof args.phone !== "string") throw new Error("Missing required string parameter: phone");
         data = parsePhone(args.phone, args.defaultCountry);
+      } else if (name === "audit_sender_id") {
+        if (typeof args.senderId !== "string") throw new Error("Missing required string parameter: senderId");
+        data = auditSenderId(args.senderId, { countries: args.countries });
       } else if (name === "generate_totp_code") {
         if (typeof args.secret !== "string") throw new Error("Missing required string parameter: secret");
-        if (args.verifyToken) {
-          data = verifyTotp({
-            secret: args.secret,
-            token: args.verifyToken,
-            window: args.window ?? 1,
-            digits: args.digits ?? 6,
-            period: args.period ?? 30,
-            algorithm: args.algorithm ?? "SHA1",
-          });
+        const securityAudit = auditTotpSecret(args.secret);
+        if (args.counter !== undefined && args.counter !== null) {
+          data = {
+            ...generateHotp({
+              secret: args.secret,
+              counter: Number(args.counter),
+              digits: args.digits ?? 6,
+              algorithm: args.algorithm ?? "SHA1",
+            }),
+            securityAudit,
+          };
+        } else if (args.verifyToken) {
+          data = {
+            ...verifyTotp({
+              secret: args.secret,
+              token: args.verifyToken,
+              window: args.window ?? 1,
+              digits: args.digits ?? 6,
+              period: args.period ?? 30,
+              algorithm: args.algorithm ?? "SHA1",
+            }),
+            securityAudit,
+          };
         } else {
-          data = generateTotp({
-            secret: args.secret,
-            digits: args.digits ?? 6,
-            period: args.period ?? 30,
-            algorithm: args.algorithm ?? "SHA1",
-          });
+          data = {
+            ...generateTotp({
+              secret: args.secret,
+              digits: args.digits ?? 6,
+              period: args.period ?? 30,
+              algorithm: args.algorithm ?? "SHA1",
+            }),
+            securityAudit,
+          };
         }
       } else if (name === "anbocode_status_balance") {
         const client = createClient();
