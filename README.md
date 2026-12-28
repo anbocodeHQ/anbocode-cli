@@ -11,6 +11,7 @@
   <img src="https://img.shields.io/badge/mcp%20tools-12-0958D9?style=flat-square&labelColor=0F172A" alt="12 MCP Tools" />
   <img src="https://img.shields.io/badge/license-MIT-0958D9?style=flat-square&labelColor=0F172A" alt="MIT License" />
   <a href="https://www.anbocode.com/"><img src="https://img.shields.io/badge/website-anbocode.com-0958D9?style=flat-square&labelColor=0F172A" alt="AnBoCode" /></a>
+  <a href="https://glama.ai/mcp/servers/anbocodeHQ/anbocode-cli"><img src="https://glama.ai/mcp/servers/anbocodeHQ/anbocode-cli/badges/score.svg" alt="Glama MCP Server" /></a>
 </p>
 
 <p>
