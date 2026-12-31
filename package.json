@@ -25,6 +25,7 @@
     "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
+    "build": "node --check bin/anbocode.mjs",
     "test": "node --test"
   },
   "keywords": [

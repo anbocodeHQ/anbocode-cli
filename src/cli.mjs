@@ -254,6 +254,10 @@ function printSenderIdHuman(res) {
 }
 
 export async function runCli(argv = process.argv.slice(2)) {
+  if (argv.length === 0 && (process.env.GLAMA_VERSION || process.env.MCP_SERVER === "1")) {
+    startMcpServer();
+    return null;
+  }
   const { flags, positionals } = parseArgs(argv);
   const asJson = Boolean(flags.json);
   const codeOnly = Boolean(flags["code-only"]);
