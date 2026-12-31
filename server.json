@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.anbocodeHQ/anbocode-cli",
   "title": "AnBoCode OTP & SMS QA MCP Server",
-  "description": "OTP/SMS QA workbench, webhook catcher, CI gate, Sender ID, HOTP/TOTP & OpenAPI v1 (12 tools).",
-  "version": "0.2.0",
+  "description": "OTP/SMS & Email QA workbench, 47-country Sender ID, QR/TOTP, PDF reports & OpenAPI v1 (14 tools).",
+  "version": "0.3.0",
   "websiteUrl": "https://www.anbocode.com/",
   "repository": {
     "url": "https://github.com/anbocodeHQ/anbocode-cli",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "anbocode-cli",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "transport": {
         "type": "stdio"
       },
@@ -28,7 +28,7 @@
           "name": "ANBOCODE_API_KEY",
           "isRequired": false,
           "isSecret": true,
-          "description": "Optional AnBoCode API key (otpk_...) to enable live QA phone/email order tools. Offline OTP/SMS/E.164/TOTP tools require no key."
+          "description": "Optional AnBoCode API key (otpk_...) to enable live QA phone/email order tools. Offline OTP/SMS/Email/E.164/QR/TOTP tools require no key."
         }
       ]
     }

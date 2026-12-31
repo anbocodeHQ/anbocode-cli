@@ -1,0 +1,7 @@
+.git
+.github
+test
+node_modules
+*.md
+assets
+.DS_Store

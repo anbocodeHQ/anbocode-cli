@@ -1,9 +1,9 @@
 FROM node:22-alpine
 
-ARG VERSION=0.2.0
+ARG VERSION=0.3.0
 
 LABEL org.opencontainers.image.title="AnBoCode OTP & SMS QA CLI & MCP Server" \
-      org.opencontainers.image.description="Zero-dependency dual-mode CLI and MCP server for offline OTP extraction, WebOTP validation, GSM-7/UCS-2 SMS segment auditing, E.164 parsing, RFC 6238 TOTP, and AnBoCode OpenAPI v1 QA testing." \
+      org.opencontainers.image.description="Zero-dependency dual-mode CLI and 14-tool MCP server for offline SMS/Email OTP & Magic Link extraction, GSM-7/UCS-2 auditing, 47-country Sender ID compliance, QR/HOTP/TOTP, vector PDF reports, and AnBoCode OpenAPI v1 QA testing." \
       org.opencontainers.image.url="https://www.anbocode.com/" \
       org.opencontainers.image.documentation="https://www.anbocode.com/" \
       org.opencontainers.image.source="https://github.com/anbocodeHQ/anbocode-cli" \
@@ -25,3 +25,4 @@ RUN sed -i 's/\r$//' /app/bin/anbocode.mjs \
 USER node
 
 ENTRYPOINT ["node", "/app/bin/anbocode.mjs"]
+CMD ["mcp"]

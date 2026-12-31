@@ -1,0 +1,97 @@
+name: Docker Smoke Test & Publish
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "package.json"
+      - "bin/**"
+      - "src/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/dockerhub-readme.md"
+      - ".github/workflows/docker.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read version from package.json
+        id: meta
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and smoke-test Docker image (CLI + default MCP stdio)
+        shell: bash
+        run: |
+          docker build --build-arg VERSION="${{ steps.meta.outputs.version }}" -t anbocode-cli-smoke:local .
+          docker run --rm anbocode-cli-smoke:local --version
+          docker run --rm anbocode-cli-smoke:local --help > /dev/null
+          REPLY=$(printf '{"jsonrpc":"2.0","id":1,"method":"initialize"}\n' | docker run -i --rm anbocode-cli-smoke:local)
+          echo "$REPLY" | grep -q 'anbocode-cli'
+
+      - name: Check Docker Hub credentials
+        id: creds
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "DOCKERHUB_USERNAME / DOCKERHUB_TOKEN secrets are not configured yet; skipping Docker Hub push."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up QEMU
+        if: steps.creds.outputs.configured == 'true'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        if: steps.creds.outputs.configured == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        if: steps.creds.outputs.configured == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        if: steps.creds.outputs.configured == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/anbocode-cli:${{ steps.meta.outputs.version }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/anbocode-cli:latest
+
+      - name: Sync Docker Hub repository description
+        if: steps.creds.outputs.configured == 'true'
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ secrets.DOCKERHUB_USERNAME }}/anbocode-cli
+          short-description: Zero-dep OTP/SMS & Email QA CLI and 14-tool MCP server
+          readme-filepath: ./.github/dockerhub-readme.md

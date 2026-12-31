@@ -1,8 +1,8 @@
 {
   "name": "anbocode-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "mcpName": "io.github.anbocodeHQ/anbocode-cli",
-  "description": "Zero-dependency OTP/SMS QA workbench, local webhook catcher, CI gate, Sender ID auditor, RFC 4226/6238 HOTP/TOTP, and AnBoCode OpenAPI v1 CLI & MCP server (12 tools).",
+  "description": "Zero-dependency OTP/SMS & Email QA workbench, webhook catcher, CI gate, 47-country Sender ID auditor, QR/HOTP/TOTP, vector PDF reports & AnBoCode OpenAPI v1 CLI + 14-tool MCP server.",
   "type": "module",
   "main": "./src/index.mjs",
   "exports": {
@@ -36,6 +36,11 @@
     "e164",
     "totp",
     "otpauth",
+    "magic-link",
+    "email-otp",
+    "qrcode",
+    "pdf-report",
+    "sender-id",
     "qa",
     "e2e-testing",
     "playwright",

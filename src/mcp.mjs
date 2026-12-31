@@ -1,13 +1,19 @@
+import { createRequire } from "node:module";
 import { extractOtp } from "./extract.mjs";
+import { extractEmailVerification } from "./email-extract.mjs";
 import { auditSmsBatch, auditSmsText } from "./sms-audit.mjs";
 import { parsePhone } from "./phone.mjs";
 import { auditSenderId } from "./sender-id.mjs";
-import { auditTotpSecret, generateHotp, generateTotp, verifyTotp } from "./totp.mjs";
+import { auditTotpSecret, buildOtpAuthUri, generateHotp, generateTotp, verifyTotp } from "./totp.mjs";
+import { renderQrSvg, renderQrTerminal } from "./qr.mjs";
 import { AnBoCodeClient } from "./client.mjs";
+
+const require = createRequire(import.meta.url);
+const PKG_VERSION = require("../package.json").version;
 
 const SERVER_INFO = {
   name: "io.github.anbocodeHQ/anbocode-cli",
-  version: "0.2.0",
+  version: PKG_VERSION,
 };
 
 const TOOLS = [
@@ -102,8 +108,8 @@ const TOOLS = [
   {
     name: "audit_sender_id",
     description:
-      "Offline, zero-key SMS Alphanumeric Sender ID auditor: validates GSM 11-char rules and returns per-country delivery compliance guidance (supported / pre-registration required / numeric fallback).",
-    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      "Offline, zero-key SMS Alphanumeric Sender ID auditor: validates GSM 11-char rules and returns per-country delivery compliance guidance across up to 47 markets (pass ['all'] for full matrix).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       required: ["senderId"],
@@ -112,8 +118,40 @@ const TOOLS = [
         countries: {
           type: "array",
           items: { type: "string" },
-          description: "Optional ISO alpha-2 destination countries (default: US, GB, DE, SG, AU, JP).",
+          description: "Optional ISO alpha-2 destination countries or ['all'] for all 47 markets.",
         },
+      },
+    },
+  },
+  {
+    name: "extract_email_verification",
+    description:
+      "Offline, zero-key .eml / MIME / HTML email parser extracting OTP codes and magic/activation links while filtering unsubscribe and noise URLs.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["content"],
+      properties: {
+        content: { type: "string", description: "Raw .eml, MIME multipart, HTML, or plain-text email content." },
+        expectedDomain: { type: "string", description: "Optional expected domain for magic link host verification." },
+      },
+    },
+  },
+  {
+    name: "render_otpauth_qr",
+    description:
+      "Offline, zero-key ISO/IEC 18004 QR encoder returning both a compact Unicode terminal QR and crisp vector SVG for any Base32 secret or otpauth:// URI.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: "object",
+      required: ["secretOrUri"],
+      properties: {
+        secretOrUri: { type: "string", description: "Base32 secret or full otpauth://totp|hotp/... URI." },
+        issuer: { type: "string", description: "Issuer label when passing a raw Base32 secret (default: AnBoCode)." },
+        account: { type: "string", description: "Account label when passing a raw Base32 secret (default: qa@example.com)." },
+        digits: { type: "integer", description: "Code digits (6-8, default 6)." },
+        period: { type: "integer", description: "TOTP step seconds (default 30)." },
+        algorithm: { type: "string", enum: ["SHA1", "SHA256", "SHA512"], description: "HMAC algorithm (default SHA1)." },
       },
     },
   },
@@ -296,6 +334,27 @@ export async function handleMcpRequest(msg) {
       } else if (name === "audit_sender_id") {
         if (typeof args.senderId !== "string") throw new Error("Missing required string parameter: senderId");
         data = auditSenderId(args.senderId, { countries: args.countries });
+      } else if (name === "extract_email_verification") {
+        if (typeof args.content !== "string") throw new Error("Missing required string parameter: content");
+        data = extractEmailVerification(args.content, { expectedDomain: args.expectedDomain || "" });
+      } else if (name === "render_otpauth_qr") {
+        if (typeof args.secretOrUri !== "string") throw new Error("Missing required string parameter: secretOrUri");
+        const uri = args.secretOrUri.trim().toLowerCase().startsWith("otpauth://")
+          ? args.secretOrUri.trim()
+          : buildOtpAuthUri({
+              type: "totp",
+              issuer: args.issuer || "AnBoCode",
+              account: args.account || "qa@example.com",
+              secret: args.secretOrUri,
+              digits: args.digits ?? 6,
+              period: args.period ?? 30,
+              algorithm: args.algorithm ?? "SHA1",
+            });
+        data = {
+          otpauthUri: uri,
+          terminalQr: renderQrTerminal(uri),
+          svg: renderQrSvg(uri),
+        };
       } else if (name === "generate_totp_code") {
         if (typeof args.secret !== "string") throw new Error("Missing required string parameter: secret");
         const securityAudit = auditTotpSecret(args.secret);

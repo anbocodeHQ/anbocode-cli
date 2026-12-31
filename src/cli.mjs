@@ -1,9 +1,12 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { extractOtp } from "./extract.mjs";
+import { extractEmailVerification } from "./email-extract.mjs";
 import { auditSmsBatch, auditSmsText, evaluateSmsGate, renderSmsAuditHtml } from "./sms-audit.mjs";
 import { parsePhone } from "./phone.mjs";
 import { auditSenderId } from "./sender-id.mjs";
-import { auditTotpSecret, generateHotp, generateTotp, verifyTotp } from "./totp.mjs";
+import { auditTotpSecret, buildOtpAuthUri, generateHotp, generateTotp, verifyTotp } from "./totp.mjs";
+import { renderQrSvg, renderQrTerminal } from "./qr.mjs";
+import { generateSenderIdPdf, generateSmsAuditPdf, writeQaPdfFile } from "./report.mjs";
 import { AnBoCodeClient, DEFAULT_BASE_URL, maskApiKey } from "./client.mjs";
 import { startMcpServer } from "./mcp.mjs";
 import { startWorkbenchServer } from "./server.mjs";
@@ -26,6 +29,10 @@ const VALUE_FLAGS = new Set([
   "require-webotp",
   "file",
   "html",
+  "pdf",
+  "qr-svg",
+  "issuer",
+  "account",
   "port",
   "site",
   "timeout",
@@ -109,18 +116,22 @@ OFFLINE QA TOOLS (no API key required)
   extract [text] [--domain <host>] [--code-only] [--json]
       Extract OTP code with multi-language hints, WebOTP validation & false-positive filtering.
 
+  extract-email [text] [--file <email.eml>] [--domain <host>] [--code-only | --link-only] [--json]
+      Parse .eml / MIME / HTML emails offline to extract OTP codes and magic / activation links.
+
   sms-audit [text] [--file <path>] [--max-segments <n>] [--require-gsm7] [--require-webotp [domain]]
-            [--min-confidence <0..1>] [--html <out.html>] [--json]
+            [--min-confidence <0..1>] [--html <out.html>] [--pdf <out.pdf>] [--json]
       Audit GSM-7 vs UCS-2 segments, hidden Unicode & batch templates. Exits with code 2 on CI gate failure.
 
   phone <number> [--country <ISO>] [--json]
       Validate and normalize phone numbers to ITU-T E.164 format.
 
-  sender-id <name> [--countries US,GB,DE,SG,AU,JP] [--json]
-      Validate Alphanumeric Sender ID formatting and inspect per-country compliance rules.
+  sender-id <name> [--countries all|US,GB,DE,SG,AU,JP] [--pdf <out.pdf>] [--json]
+      Validate Alphanumeric Sender ID formatting across up to 47 markets.
 
-  totp <base32-or-otpauth-uri> [--verify <code>] [--audit] [--digits 6] [--period 30] [--algorithm SHA1] [--json]
-      Generate, verify, or audit RFC 6238 TOTP codes & secret entropy.
+  totp <base32-or-otpauth-uri> [--verify <code>] [--audit] [--qr] [--qr-svg <out.svg>]
+       [--issuer <name>] [--account <user>] [--digits 6] [--period 30] [--algorithm SHA1] [--json]
+      Generate, verify, audit RFC 6238 TOTP codes, and render scannable terminal/SVG QR codes.
 
   hotp <base32-or-otpauth-uri> [--counter 0] [--digits 6] [--algorithm SHA1] [--json]
       Generate RFC 4226 counter-based HOTP codes.
@@ -161,7 +172,7 @@ LIVE ANBOCODE OPENAPI v1 (requires ANBOCODE_API_KEY or --api-key)
 
 MCP SERVER
   mcp
-      Start zero-dependency stdio MCP server (12 tools: 6 offline + 6 live OpenAPI v1).
+      Start zero-dependency stdio MCP server (14 tools: 8 offline + 6 live OpenAPI v1).
 
 GLOBAL OPTIONS
   --code-only     Print only the bare OTP code (ideal for shell/CI piping without jq)
@@ -329,6 +340,34 @@ export async function runCli(argv = process.argv.slice(2)) {
     return res.found ? 0 : 1;
   }
 
+  if (cmd === "extract-email") {
+    const raw =
+      typeof flags.file === "string"
+        ? readFileSync(flags.file, "utf8")
+        : positionals.slice(1).join(" ") || (await readStdinText());
+    if (!raw) throw new Error("Provide raw email content as an argument, use --file <path.eml>, or pipe via stdin.");
+    const res = extractEmailVerification(raw, {
+      expectedDomain: typeof flags.domain === "string" ? flags.domain : "",
+    });
+    if (codeOnly) {
+      if (res.code) console.log(res.code);
+      return res.code ? 0 : 1;
+    }
+    if (flags["link-only"]) {
+      if (res.bestLink?.url) console.log(res.bestLink.url);
+      return res.bestLink?.url ? 0 : 1;
+    }
+    if (asJson) outputJson(res);
+    else {
+      console.log(`Found:      ${res.found ? res.primaryAction : "no"}`);
+      if (res.headers.subject) console.log(`Subject:    ${res.headers.subject}`);
+      if (res.code) console.log(`OTP Code:   ${res.code} (confidence ${res.otp.confidence})`);
+      if (res.bestLink) console.log(`Magic Link: ${res.bestLink.url} (confidence ${res.bestLink.confidence})`);
+      for (const w of res.warnings || []) console.log(`Warning:    ${w}`);
+    }
+    return res.found ? 0 : 1;
+  }
+
   if (cmd === "sms-audit") {
     const gateOpts = {
       maxSegments: flags["max-segments"] !== undefined ? Number(flags["max-segments"]) : undefined,
@@ -358,6 +397,11 @@ export async function runCli(argv = process.argv.slice(2)) {
       if (typeof flags.html === "string") {
         writeFileSync(flags.html, renderSmsAuditHtml(batch), "utf8");
       }
+      if (flags.pdf) {
+        const pdfPath = typeof flags.pdf === "string" ? flags.pdf : "anbocode-sms-report.pdf";
+        writeQaPdfFile(pdfPath, generateSmsAuditPdf(batch));
+        if (!asJson) console.error(`Saved PDF report: ${pdfPath}`);
+      }
       if (asJson) outputJson(batch);
       else {
         console.log(`Batch Audit: ${batch.passed}/${batch.total} passed, ${batch.failed} failed, ${batch.totalSegments} total segment(s), ${batch.totalSegmentsSaved} potential savings.`);
@@ -381,6 +425,11 @@ export async function runCli(argv = process.argv.slice(2)) {
     if (typeof flags.html === "string") {
       writeFileSync(flags.html, renderSmsAuditHtml(res, { text, gate }), "utf8");
     }
+    if (flags.pdf) {
+      const pdfPath = typeof flags.pdf === "string" ? flags.pdf : "anbocode-sms-report.pdf";
+      writeQaPdfFile(pdfPath, generateSmsAuditPdf(res, { text, gate }));
+      if (!asJson) console.error(`Saved PDF report: ${pdfPath}`);
+    }
     if (asJson) outputJson(gate ? { ...res, gate } : res);
     else printSmsAuditHuman(res, gate);
     return gate && !gate.passed ? 2 : 0;
@@ -397,12 +446,19 @@ export async function runCli(argv = process.argv.slice(2)) {
 
   if (cmd === "sender-id") {
     const name = positionals[1];
-    if (!name) throw new Error("Usage: anbocode-cli sender-id <name> [--countries US,GB,DE]");
+    if (!name) throw new Error("Usage: anbocode-cli sender-id <name> [--countries all|US,GB,DE] [--pdf out.pdf]");
     const countries =
       typeof flags.countries === "string"
-        ? flags.countries.split(",").map((s) => s.trim()).filter(Boolean)
+        ? flags.countries.trim().toLowerCase() === "all"
+          ? "all"
+          : flags.countries.split(",").map((s) => s.trim()).filter(Boolean)
         : undefined;
     const res = auditSenderId(name, { countries });
+    if (flags.pdf) {
+      const pdfPath = typeof flags.pdf === "string" ? flags.pdf : "anbocode-sender-id-report.pdf";
+      writeQaPdfFile(pdfPath, generateSenderIdPdf(res));
+      if (!asJson) console.error(`Saved PDF report: ${pdfPath}`);
+    }
     if (asJson) outputJson(res);
     else printSenderIdHuman(res);
     return res.valid ? 0 : 1;
@@ -447,16 +503,41 @@ export async function runCli(argv = process.argv.slice(2)) {
       return res.valid ? 0 : 1;
     }
     const res = generateTotp(opts);
+    const wantsQr = Boolean(flags.qr) || typeof flags["qr-svg"] === "string";
+    const otpauthUri = wantsQr
+      ? String(secret).trim().toLowerCase().startsWith("otpauth://")
+        ? String(secret).trim()
+        : buildOtpAuthUri({
+            type: "totp",
+            issuer: typeof flags.issuer === "string" ? flags.issuer : "AnBoCode",
+            account: typeof flags.account === "string" ? flags.account : "qa@example.com",
+            secret,
+            digits: opts.digits,
+            period: opts.period,
+            algorithm: opts.algorithm,
+          })
+      : null;
+    if (typeof flags["qr-svg"] === "string") {
+      writeFileSync(flags["qr-svg"], renderQrSvg(otpauthUri), "utf8");
+      if (!asJson) console.error(`Saved QR SVG: ${flags["qr-svg"]}`);
+    }
     if (codeOnly) {
       console.log(res.code);
       return 0;
     }
-    if (asJson) outputJson(securityAudit ? { ...res, securityAudit } : res);
-    else {
+    if (asJson) {
+      const payload = securityAudit ? { ...res, securityAudit } : { ...res };
+      if (otpauthUri) payload.otpauthUri = otpauthUri;
+      outputJson(payload);
+    } else {
       console.log(`${res.code}  (expires in ${res.remainingSec}s, ${res.algorithm}/${res.digits} digits)`);
       if (securityAudit) {
         console.log(`Security:   ${securityAudit.grade} (${securityAudit.keyBits} bits)`);
         for (const w of securityAudit.warnings) console.log(`Warning:    ${w}`);
+      }
+      if (flags.qr && otpauthUri) {
+        console.log("");
+        console.log(renderQrTerminal(otpauthUri));
       }
     }
     return 0;

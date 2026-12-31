@@ -1,0 +1,304 @@
+import fs from "node:fs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const PKG_VERSION = require("../package.json").version;
+
+const PAGE_W = 595.28;
+const PAGE_H = 841.89;
+const MARGIN = 28;
+const CONTENT_W = PAGE_W - MARGIN * 2;
+
+const COLORS = {
+  brandDark: [0.059, 0.09, 0.165],
+  brandBlue: [0.035, 0.345, 0.851],
+  pageBg: [0.973, 0.98, 0.988],
+  cardBg: [1, 1, 1],
+  cardBorder: [0.886, 0.91, 0.941],
+  rowAlt: [0.953, 0.965, 0.98],
+  textDark: [0.059, 0.09, 0.165],
+  textBody: [0.2, 0.255, 0.333],
+  textMuted: [0.392, 0.455, 0.545],
+  white: [1, 1, 1],
+  greenBg: [0.925, 0.992, 0.961],
+  greenText: [0.016, 0.471, 0.341],
+  amberBg: [1, 0.984, 0.922],
+  amberText: [0.706, 0.325, 0.035],
+  redBg: [0.996, 0.949, 0.949],
+  redText: [0.725, 0.11, 0.11],
+  slateBg: [0.945, 0.961, 0.976],
+};
+
+function rgbStr(rgb) {
+  return rgb.map((v) => v.toFixed(3)).join(" ");
+}
+
+function pdfSafeText(raw, maxLen = 0) {
+  let str = String(raw ?? "")
+    .replaceAll("·", " - ")
+    .replaceAll("—", " - ")
+    .replaceAll("–", "-")
+    .replaceAll("“", '"')
+    .replaceAll("”", '"')
+    .replaceAll("‘", "'")
+    .replaceAll("’", "'")
+    .replaceAll("→", "->")
+    .replaceAll("…", "...");
+  str = str.replace(/[^\x20-\x7E]/g, " ").replace(/\s+/g, " ").trim();
+  if (maxLen > 0 && str.length > maxLen) {
+    str = `${str.slice(0, Math.max(0, maxLen - 3))}...`;
+  }
+  return str.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)");
+}
+
+class PdfPageBuilder {
+  constructor() {
+    this.ops = [];
+  }
+  y(topY) {
+    return PAGE_H - topY;
+  }
+  fillRect(x, topY, w, h, rgb) {
+    this.ops.push(`${rgbStr(rgb)} rg ${x.toFixed(2)} ${this.y(topY + h).toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re f`);
+  }
+  strokeRect(x, topY, w, h, rgb, lineWidth = 0.6) {
+    this.ops.push(`${lineWidth.toFixed(2)} w ${rgbStr(rgb)} RG ${x.toFixed(2)} ${this.y(topY + h).toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re S`);
+  }
+  fillAndStrokeRect(x, topY, w, h, fillRgb, strokeRgb, lineWidth = 0.6) {
+    this.ops.push(`${lineWidth.toFixed(2)} w ${rgbStr(fillRgb)} rg ${rgbStr(strokeRgb)} RG ${x.toFixed(2)} ${this.y(topY + h).toFixed(2)} ${w.toFixed(2)} ${h.toFixed(2)} re B`);
+  }
+  text(x, topY, str, { font = "F1", size = 9, color = COLORS.textDark, maxLen = 0 } = {}) {
+    const safe = pdfSafeText(str, maxLen);
+    this.ops.push(`BT /${font} ${size.toFixed(1)} Tf ${rgbStr(color)} rg ${x.toFixed(2)} ${this.y(topY).toFixed(2)} Td (${safe}) Tj ET`);
+  }
+  textRight(rightX, topY, str, { font = "F1", size = 9, color = COLORS.textDark, maxLen = 0 } = {}) {
+    const safe = pdfSafeText(str, maxLen);
+    const unesc = safe.replaceAll("\\(", "(").replaceAll("\\)", ")").replaceAll("\\\\", "\\");
+    const wf = font === "F3" ? 0.6 : font === "F2" ? 0.56 : 0.51;
+    this.text(Math.max(MARGIN, rightX - unesc.length * size * wf), topY, unesc, { font, size, color });
+  }
+  toStream() {
+    return this.ops.join("\n");
+  }
+}
+
+function encodePdfPages(pageStreams) {
+  const objects = [];
+  const addObj = (content) => {
+    objects.push(content);
+    return objects.length;
+  };
+  const catalogId = addObj("");
+  const pagesId = addObj("");
+  const f1Id = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  const f2Id = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+  const f3Id = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
+  const pageIds = pageStreams.map((stream) => {
+    const contentId = addObj(`<< /Length ${Buffer.byteLength(stream, "latin1")} >>\nstream\n${stream}\nendstream`);
+    return addObj(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${PAGE_W} ${PAGE_H}] /Resources << /Font << /F1 ${f1Id} 0 R /F2 ${f2Id} 0 R /F3 ${f3Id} 0 R >> >> /Contents ${contentId} 0 R >>`);
+  });
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+
+  const chunks = [];
+  const offsets = [0];
+  let byteOffset = 0;
+  const push = (s) => {
+    const buf = Buffer.from(s, "latin1");
+    chunks.push(buf);
+    byteOffset += buf.length;
+  };
+  push("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  for (let i = 0; i < objects.length; i += 1) {
+    offsets.push(byteOffset);
+    push(`${i + 1} 0 obj\n${objects[i]}\nendobj\n`);
+  }
+  const xrefOffset = byteOffset;
+  push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
+  for (let i = 1; i <= objects.length; i += 1) {
+    push(`${String(offsets[i]).padStart(10, "0")} 00000 n \n`);
+  }
+  push(`trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  return Buffer.concat(chunks);
+}
+
+function drawFooter(pb, pageNum, totalPages) {
+  pb.text(MARGIN, PAGE_H - 15, `Generated by anbocode-cli v${PKG_VERSION} (Zero-dependency QA toolkit)`, {
+    font: "F1",
+    size: 7,
+    color: COLORS.textMuted,
+  });
+  const right = totalPages > 1 ? `Page ${pageNum}/${totalPages}  |  https://www.anbocode.com/` : "https://www.anbocode.com/";
+  pb.textRight(PAGE_W - MARGIN, PAGE_H - 15, right, { font: "F1", size: 7, color: COLORS.brandBlue });
+}
+
+/**
+ * Generate a zero-dependency vector PDF 1.4 report for single or batch SMS template audits.
+ */
+export function generateSmsAuditPdf(auditOrBatch, { title = "ANBOCODE SMS & OTP QA REPORT", text = "", gate = null } = {}) {
+  const isBatch = Array.isArray(auditOrBatch?.results);
+  const items = isBatch ? auditOrBatch.results : [{ id: "template-1", text, audit: auditOrBatch, gate }];
+  const totalSegs = isBatch ? auditOrBatch.totalSegments : auditOrBatch.segments || 0;
+  const totalSaved = isBatch ? auditOrBatch.totalSegmentsSaved : auditOrBatch.segmentsSavedIfNormalized || 0;
+  const passedCount = isBatch ? auditOrBatch.passed : !gate || gate.passed ? 1 : 0;
+  const failedCount = items.length - passedCount;
+  const generatedAt = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+
+  const builders = [];
+  let pb = new PdfPageBuilder();
+  builders.push(pb);
+
+  const initPage = (isCont = false) => {
+    if (isCont) {
+      pb = new PdfPageBuilder();
+      builders.push(pb);
+    }
+    pb.fillRect(0, 0, PAGE_W, PAGE_H, COLORS.pageBg);
+    if (!isCont) {
+      pb.fillRect(0, 0, PAGE_W, 78, COLORS.brandDark);
+      pb.fillRect(0, 75, PAGE_W, 3, COLORS.brandBlue);
+      pb.text(MARGIN, 29, title, { font: "F2", size: 15, color: COLORS.white, maxLen: 52 });
+      pb.text(MARGIN, 47, `Templates: ${items.length}  |  Passed: ${passedCount}  |  Failed: ${failedCount}  |  Total Segments: ${totalSegs}`, {
+        font: "F1",
+        size: 8.3,
+        color: [0.796, 0.835, 0.882],
+      });
+      pb.text(MARGIN, 61, `Generated: ${generatedAt}  |  Potential GSM-7 Savings: ${totalSaved} segment(s)`, {
+        font: "F1",
+        size: 7.4,
+        color: [0.58, 0.639, 0.722],
+      });
+      return 94;
+    }
+    pb.fillRect(0, 0, PAGE_W, 42, COLORS.brandDark);
+    pb.fillRect(0, 39, PAGE_W, 3, COLORS.brandBlue);
+    pb.text(MARGIN, 26, `${title}  (CONTINUED)`, { font: "F2", size: 11.5, color: COLORS.white });
+    return 56;
+  };
+
+  let curY = initPage(false);
+
+  for (const item of items) {
+    const a = item.audit || {};
+    const g = item.gate;
+    const extraLines =
+      (a.nonGsmChars?.length ? 1 : 0) + (g && !g.passed ? Math.min(2, g.violations.length) : 0);
+    const cardH = 66 + extraLines * 12;
+    if (curY + cardH > PAGE_H - 34) curY = initPage(true);
+
+    const badgeBg = g ? (g.passed ? COLORS.greenBg : COLORS.redBg) : a.encoding === "GSM-7" ? COLORS.greenBg : COLORS.amberBg;
+    const badgeFg = g ? (g.passed ? COLORS.greenText : COLORS.redText) : a.encoding === "GSM-7" ? COLORS.greenText : COLORS.amberText;
+    const badgeTxt = g ? (g.passed ? "PASS" : "FAIL") : a.encoding || "SMS";
+
+    pb.fillAndStrokeRect(MARGIN, curY, CONTENT_W, cardH, COLORS.cardBg, COLORS.cardBorder, 0.6);
+    pb.fillRect(MARGIN + 10, curY + 10, 3, 12, COLORS.brandBlue);
+    pb.text(MARGIN + 18, curY + 19.5, String(item.id || "template"), { font: "F2", size: 8.6, color: COLORS.textDark, maxLen: 48 });
+    pb.fillRect(PAGE_W - MARGIN - 54, curY + 9, 44, 14, badgeBg);
+    pb.text(PAGE_W - MARGIN - 45, curY + 18.5, badgeTxt, { font: "F2", size: 6.8, color: badgeFg });
+
+    pb.text(MARGIN + 12, curY + 36, `Encoding: ${a.encoding}  |  Segments: ${a.segments} (${a.units}/${a.maxPerSegment})  |  OTP: ${a.otp?.found ? `${a.otp.code} (${a.otp.confidence})` : "none"}  |  WebOTP: ${a.webOtp?.present ? (a.webOtp.valid ? "valid" : "invalid") : "absent"}`, {
+      font: "F2",
+      size: 7.2,
+      color: COLORS.textBody,
+      maxLen: 108,
+    });
+    pb.fillRect(MARGIN + 12, curY + 43, CONTENT_W - 24, 16, COLORS.slateBg);
+    pb.text(MARGIN + 16, curY + 53.5, String(item.text || ""), { font: "F3", size: 6.9, color: COLORS.textDark, maxLen: 92 });
+
+    let ey = curY + 70;
+    if (a.nonGsmChars?.length) {
+      const codes = a.nonGsmChars.slice(0, 6).map((c) => c.codePoint).join(", ");
+      pb.text(MARGIN + 12, ey, `Non-GSM Unicode: ${codes}${a.segmentsSavedIfNormalized > 0 ? `  (save ${a.segmentsSavedIfNormalized} seg via ASCII)` : ""}`, {
+        font: "F1",
+        size: 6.9,
+        color: COLORS.amberText,
+        maxLen: 105,
+      });
+      ey += 12;
+    }
+    if (g && !g.passed) {
+      for (const v of g.violations.slice(0, 2)) {
+        pb.text(MARGIN + 12, ey, `Gate FAIL: ${v}`, { font: "F1", size: 6.9, color: COLORS.redText, maxLen: 105 });
+        ey += 12;
+      }
+    }
+    curY += cardH + 10;
+  }
+
+  builders.forEach((b, i) => drawFooter(b, i + 1, builders.length));
+  return encodePdfPages(builders.map((b) => b.toStream()));
+}
+
+/**
+ * Generate a zero-dependency vector PDF 1.4 matrix report for Alphanumeric Sender ID compliance.
+ */
+export function generateSenderIdPdf(senderReport, { title = "ANBOCODE SENDER ID COMPLIANCE MATRIX" } = {}) {
+  const rows = Array.isArray(senderReport?.matrix) ? senderReport.matrix : [];
+  const s = senderReport?.summary || { total: rows.length, supported: 0, preRegistrationRequired: 0, unsupportedFallbackNumeric: 0 };
+  const generatedAt = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+  const rowsPerPage1 = 36;
+  const rowsPerPageN = 40;
+
+  const chunks = [rows.slice(0, rowsPerPage1)];
+  for (let i = rowsPerPage1; i < rows.length; i += rowsPerPageN) {
+    chunks.push(rows.slice(i, i + rowsPerPageN));
+  }
+
+  const builders = chunks.map((chunk, idx) => {
+    const pb = new PdfPageBuilder();
+    pb.fillRect(0, 0, PAGE_W, PAGE_H, COLORS.pageBg);
+    let curY;
+    if (idx === 0) {
+      pb.fillRect(0, 0, PAGE_W, 78, COLORS.brandDark);
+      pb.fillRect(0, 75, PAGE_W, 3, COLORS.brandBlue);
+      pb.text(MARGIN, 29, title, { font: "F2", size: 15, color: COLORS.white });
+      pb.text(MARGIN, 47, `Sender ID: ${senderReport.senderId} (${senderReport.kind}, ${senderReport.length} chars)  |  GSM Valid: ${senderReport.valid ? "YES" : "NO"}`, {
+        font: "F1",
+        size: 8.4,
+        color: [0.796, 0.835, 0.882],
+      });
+      pb.text(MARGIN, 61, `Markets: ${s.total}  |  Supported: ${s.supported}  |  Pre-Reg Required: ${s.preRegistrationRequired}  |  Fallback Numeric: ${s.unsupportedFallbackNumeric}  |  ${generatedAt}`, {
+        font: "F1",
+        size: 7.2,
+        color: [0.58, 0.639, 0.722],
+      });
+      curY = 92;
+    } else {
+      pb.fillRect(0, 0, PAGE_W, 42, COLORS.brandDark);
+      pb.fillRect(0, 39, PAGE_W, 3, COLORS.brandBlue);
+      pb.text(MARGIN, 26, `${title}  (CONTINUED)`, { font: "F2", size: 11.5, color: COLORS.white });
+      curY = 56;
+    }
+
+    const tblH = 18 + Math.max(chunk.length, 1) * 18;
+    pb.fillAndStrokeRect(MARGIN, curY, CONTENT_W, tblH, COLORS.cardBg, COLORS.cardBorder, 0.6);
+    pb.fillRect(MARGIN, curY, CONTENT_W, 18, COLORS.slateBg);
+    pb.text(MARGIN + 8, curY + 12, "ISO", { font: "F2", size: 7, color: COLORS.textMuted });
+    pb.text(MARGIN + 42, curY + 12, "COMPLIANCE STATUS", { font: "F2", size: 7, color: COLORS.textMuted });
+    pb.text(MARGIN + 186, curY + 12, "CARRIER GUIDANCE", { font: "F2", size: 7, color: COLORS.textMuted });
+
+    let rY = curY + 18;
+    chunk.forEach((m, ri) => {
+      if (ri % 2 === 1) pb.fillRect(MARGIN, rY, CONTENT_W, 18, COLORS.rowAlt);
+      const isOk = m.status === "supported";
+      const isPre = m.status === "preRegistrationRequired";
+      const bg = isOk ? COLORS.greenBg : isPre ? COLORS.amberBg : COLORS.redBg;
+      const fg = isOk ? COLORS.greenText : isPre ? COLORS.amberText : COLORS.redText;
+      pb.text(MARGIN + 8, rY + 12, m.country, { font: "F2", size: 7.4, color: COLORS.textDark });
+      pb.fillRect(MARGIN + 42, rY + 3, 134, 12, bg);
+      pb.text(MARGIN + 47, rY + 11.5, m.status, { font: "F2", size: 6.4, color: fg });
+      pb.text(MARGIN + 186, rY + 12, m.note, { font: "F1", size: 6.8, color: COLORS.textBody, maxLen: 74 });
+      rY += 18;
+    });
+
+    drawFooter(pb, idx + 1, chunks.length);
+    return pb;
+  });
+
+  return encodePdfPages(builders.map((b) => b.toStream()));
+}
+
+export function writeQaPdfFile(filePath, buffer) {
+  fs.writeFileSync(filePath, buffer);
+  return buffer.length;
+}

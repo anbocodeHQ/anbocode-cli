@@ -8,18 +8,25 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   AnBoCodeClient,
+  SUPPORTED_SENDER_ID_COUNTRIES,
   auditSenderId,
   auditSmsBatch,
   auditSmsText,
   auditTotpSecret,
   buildOtpAuthUri,
+  encodeQrMatrix,
   evaluateSmsGate,
+  extractEmailVerification,
   extractOtp,
   generateHotp,
+  generateSenderIdPdf,
+  generateSmsAuditPdf,
   generateTotp,
   maskApiKey,
   parseOtpAuthUri,
   parsePhone,
+  renderQrSvg,
+  renderQrTerminal,
   renderSmsAuditHtml,
   startWorkbenchServer,
   validateWebOtp,
@@ -370,18 +377,22 @@ describe("AnBoCodeClient (mock OpenAPI v1 server)", () => {
   });
 });
 
-describe("CLI & MCP subprocess E2E (v0.2.0)", () => {
-  it("supports --version, --code-only, CI gate exit code 2, --html, sender-id, and hotp", async () => {
+describe("CLI & MCP subprocess E2E (v0.3.0)", () => {
+  it("supports --version, --code-only, CI gate exit code 2, --html, --pdf, sender-id all, and hotp", async () => {
     const ver = await runCliSubprocess(["--version"]);
     assert.equal(ver.code, 0);
-    assert.equal(ver.stdout.trim(), "0.2.0");
+    assert.equal(ver.stdout.trim(), "0.3.0");
 
     const codeOnly = await runCliSubprocess(["extract", "Your login code is 314159.", "--code-only"]);
     assert.equal(codeOnly.code, 0);
     assert.equal(codeOnly.stdout.trim(), "314159");
 
     const htmlOut = path.join(os.tmpdir(), `anbocode-test-${Date.now()}.html`);
+    const pdfOut = path.join(os.tmpdir(), `anbocode-test-${Date.now()}.pdf`);
+    const sidPdfOut = path.join(os.tmpdir(), `anbocode-sid-${Date.now()}.pdf`);
     const batchFile = path.join(os.tmpdir(), `anbocode-batch-${Date.now()}.json`);
+    const emlFile = path.join(os.tmpdir(), `anbocode-signup-${Date.now()}.eml`);
+    const qrSvgFile = path.join(os.tmpdir(), `anbocode-qr-${Date.now()}.svg`);
     try {
       const gateFail = await runCliSubprocess([
         "sms-audit",
@@ -391,19 +402,73 @@ describe("CLI & MCP subprocess E2E (v0.2.0)", () => {
         "1",
         "--html",
         htmlOut,
+        "--pdf",
+        pdfOut,
         "--json",
       ]);
       assert.equal(gateFail.code, 2);
       assert.equal(JSON.parse(gateFail.stdout).gate.passed, false);
       assert.ok(readFileSync(htmlOut, "utf8").includes("<!doctype html>"));
+      assert.equal(readFileSync(pdfOut).subarray(0, 8).toString("latin1"), "%PDF-1.4");
 
       writeFileSync(batchFile, JSON.stringify([{ id: "t1", text: "Code: 123456" }]), "utf8");
       const batchOk = await runCliSubprocess(["sms-audit", "--file", batchFile, "--require-gsm7", "--max-segments", "1", "--json"]);
       assert.equal(batchOk.code, 0);
       assert.equal(JSON.parse(batchOk.stdout).passed, 1);
+
+      const sampleEml = [
+        "From: AnBoCode <noreply@app.example.com>",
+        "Subject: =?UTF-8?B?WW91ciB2ZXJpZmljYXRpb24gY29kZSBpcyA2Mjg0MTk=?=",
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/alternative; boundary="b123"',
+        "",
+        "--b123",
+        "Content-Type: text/plain; charset=utf-8",
+        "Content-Transfer-Encoding: quoted-printable",
+        "",
+        "Your verification code is 628419.",
+        "Confirm: https://app.example.com/verify?token=3Dabc123",
+        "--b123",
+        "Content-Type: text/html; charset=utf-8",
+        "Content-Transfer-Encoding: quoted-printable",
+        "",
+        '<html><body><p>Code: <b>628419</b></p><a href=3D"https://app.example.com/verify?token=3Dabc123&amp;src=3Demail">Verify Email</a><a href=3D"https://app.example.com/unsubscribe">Unsubscribe</a></body></html>',
+        "--b123--",
+      ].join("\r\n");
+      writeFileSync(emlFile, sampleEml, "utf8");
+
+      const emailParsed = extractEmailVerification(sampleEml, { expectedDomain: "app.example.com" });
+      assert.equal(emailParsed.found, true);
+      assert.equal(emailParsed.primaryAction, "both");
+      assert.equal(emailParsed.code, "628419");
+      assert.ok(emailParsed.bestLink.url.includes("verify?token=abc123"));
+      assert.equal(emailParsed.bestLink.domainMatch, true);
+      assert.ok(!emailParsed.magicLinks.some((l) => l.url.includes("unsubscribe")));
+
+      const linkCli = await runCliSubprocess(["extract-email", "--file", emlFile, "--domain", "app.example.com", "--link-only"]);
+      assert.equal(linkCli.code, 0);
+      assert.ok(linkCli.stdout.trim().startsWith("https://app.example.com/verify"));
+
+      const qrRun = await runCliSubprocess(["totp", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--audit", "--qr", "--qr-svg", qrSvgFile]);
+      assert.equal(qrRun.code, 0);
+      assert.ok(qrRun.stdout.includes("█") || qrRun.stdout.includes("▀"));
+      assert.ok(readFileSync(qrSvgFile, "utf8").startsWith("<svg "));
+
+      const sidAll = await runCliSubprocess(["sender-id", "AnBoCode", "--countries", "all", "--pdf", sidPdfOut, "--json"]);
+      assert.equal(sidAll.code, 0);
+      const sidJson = JSON.parse(sidAll.stdout);
+      assert.equal(SUPPORTED_SENDER_ID_COUNTRIES.length, 47);
+      assert.equal(sidJson.summary.total, 47);
+      assert.equal(readFileSync(sidPdfOut).subarray(0, 8).toString("latin1"), "%PDF-1.4");
+      assert.ok(generateSenderIdPdf(sidJson).toString("latin1").includes("%%EOF"));
+      assert.ok(generateSmsAuditPdf(auditSmsText("Code: 123456"), { text: "Code: 123456" }).toString("latin1").includes("%%EOF"));
     } finally {
       rmSync(htmlOut, { force: true });
+      rmSync(pdfOut, { force: true });
+      rmSync(sidPdfOut, { force: true });
       rmSync(batchFile, { force: true });
+      rmSync(emlFile, { force: true });
+      rmSync(qrSvgFile, { force: true });
     }
 
     const sid = await runCliSubprocess(["sender-id", "AnBoCode", "--countries", "US,GB", "--json"]);
@@ -413,9 +478,14 @@ describe("CLI & MCP subprocess E2E (v0.2.0)", () => {
     const hotp = await runCliSubprocess(["hotp", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "--counter", "0", "--json"]);
     assert.equal(hotp.code, 0);
     assert.equal(JSON.parse(hotp.stdout).code, "755224");
+
+    const mat = encodeQrMatrix("otpauth://totp/AnBoCode:qa@example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=AnBoCode");
+    assert.ok(mat.length >= 25 && mat.length <= 49);
+    assert.ok(renderQrTerminal("hello").length > 10);
+    assert.ok(renderQrSvg("hello").includes("<rect"));
   });
 
-  it("exposes all 12 MCP tools and executes the 6 offline tools over stdio", async () => {
+  it("exposes all 14 MCP tools and executes the 8 offline tools over stdio", async () => {
     const child = spawn(process.execPath, [BIN_PATH, "mcp"], {
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -427,8 +497,10 @@ describe("CLI & MCP subprocess E2E (v0.2.0)", () => {
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "audit_sms_template", arguments: { text: "Code: 882244" } } },
       { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "audit_sms_batch", arguments: { items: [{ id: "a", text: "Code: 882244" }], requireGsm7: true } } },
       { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "parse_e164_phone", arguments: { phone: "+44 7700 900123" } } },
-      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "audit_sender_id", arguments: { senderId: "AnBoCode", countries: ["US", "GB"] } } },
+      { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "audit_sender_id", arguments: { senderId: "AnBoCode", countries: ["all"] } } },
       { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "generate_totp_code", arguments: { secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", counter: 1 } } },
+      { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "extract_email_verification", arguments: { content: "Code 445566 or https://app.example.com/verify?token=xyz", expectedDomain: "app.example.com" } } },
+      { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "render_otpauth_qr", arguments: { secretOrUri: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" } } },
     ];
 
     const responses = new Map();
@@ -454,13 +526,15 @@ describe("CLI & MCP subprocess E2E (v0.2.0)", () => {
     await done;
     child.stdin.end();
 
-    assert.equal(responses.get(1).result.serverInfo.version, "0.2.0");
-    assert.equal(responses.get(2).result.tools.length, 12);
+    assert.equal(responses.get(1).result.serverInfo.version, "0.3.0");
+    assert.equal(responses.get(2).result.tools.length, 14);
     assert.equal(JSON.parse(responses.get(3).result.content[0].text).code, "882244");
     assert.equal(JSON.parse(responses.get(4).result.content[0].text).encoding, "GSM-7");
     assert.equal(JSON.parse(responses.get(5).result.content[0].text).passed, 1);
     assert.equal(JSON.parse(responses.get(6).result.content[0].text).e164, "+447700900123");
-    assert.equal(JSON.parse(responses.get(7).result.content[0].text).valid, true);
+    assert.equal(JSON.parse(responses.get(7).result.content[0].text).summary.total, 47);
     assert.equal(JSON.parse(responses.get(8).result.content[0].text).code, "287082");
+    assert.equal(JSON.parse(responses.get(9).result.content[0].text).code, "445566");
+    assert.ok(JSON.parse(responses.get(10).result.content[0].text).svg.startsWith("<svg "));
   });
 });

@@ -10,7 +10,7 @@ on:
 
 permissions:
   id-token: write
-  contents: read
+  contents: write
 
 concurrency:
   group: npm-publish
@@ -65,6 +65,9 @@ jobs:
       - name: Publish to npm
         if: steps.check.outputs.should_publish == 'true'
         run: npm publish --access public --registry=https://registry.npmjs.org/ --loglevel verbose
+      - name: Wait for npm registry propagation
+        if: steps.check.outputs.should_publish == 'true'
+        run: sleep 10
       - name: Check whether MCP Registry version needs publishing
         id: check_mcp
         if: steps.check.outputs.npm_exists == 'true' || steps.check.outputs.should_publish == 'true'
@@ -107,3 +110,15 @@ jobs:
           chmod +x "$PUB_BIN"
           "$PUB_BIN" login github-oidc
           "$PUB_BIN" publish
+      - name: Create GitHub Release (idempotent)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG} already exists. Skipping."
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes --target "${{ github.sha }}"
+          fi
